@@ -110,18 +110,6 @@ public class PhysicsAssemblerBlock extends Block {
         return InteractionResult.CONSUME;
     }
 
-    @Override
-    public void attack(BlockState state, Level level, BlockPos pos, Player player) {
-        if (level.isClientSide) {
-            return;
-        }
-        // Sneak-hit keeps normal breaking behavior; normal hit triggers assembly.
-        if (player.isShiftKeyDown()) {
-            return;
-        }
-        tryAssemble(level, pos, player);
-    }
-
     public static void openAssemblerGui(ServerPlayer serverPlayer, BlockPos pos) {
         NetworkHooks.openScreen(serverPlayer,
                 new SimpleMenuProvider(
