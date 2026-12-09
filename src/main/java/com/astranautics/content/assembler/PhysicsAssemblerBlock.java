@@ -128,7 +128,13 @@ public class PhysicsAssemblerBlock extends Block {
             return false;
         }
 
-        ShipStructureScanner.ScanResult result = ShipStructureScanner.scanAssemblerAndBelow(level, pos);
+        BlockState assemblerState = level.getBlockState(pos);
+        if (!(assemblerState.getBlock() instanceof PhysicsAssemblerBlock)) {
+            return false;
+        }
+
+        Direction supportDirection = getConnectedDirection(assemblerState).getOpposite();
+        ShipStructureScanner.ScanResult result = ShipStructureScanner.scanAssemblerAndAttachedBlock(level, pos, supportDirection);
         if (!result.success()) {
             player.displayClientMessage(errorMessage(result.error()), true);
             return false;
@@ -204,7 +210,7 @@ public class PhysicsAssemblerBlock extends Block {
         return reader.getBlockState(supportPos).isFaceSturdy(reader, supportPos, direction.getOpposite());
     }
 
-    protected static Direction getConnectedDirection(BlockState state) {
+    public static Direction getConnectedDirection(BlockState state) {
         return switch (state.getValue(FACE)) {
             case CEILING -> Direction.DOWN;
             case FLOOR -> Direction.UP;

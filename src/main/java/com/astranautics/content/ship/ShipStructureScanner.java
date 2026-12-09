@@ -33,10 +33,15 @@ public final class ShipStructureScanner {
     }
 
     /**
-     * No-glue assembly mode (default): assembles the assembler itself and the block directly below it.
+     * No-glue assembly mode (default): assembles the assembler itself and the attached support block.
+     * The support block direction depends on how the assembler is placed (floor/wall).
      * This matches the base Create Aeronautics behavior where glue is required to include more blocks.
      */
     public static ScanResult scanAssemblerAndBelow(Level level, BlockPos assemblerPos) {
+        return scanAssemblerAndAttachedBlock(level, assemblerPos, Direction.DOWN);
+    }
+
+    public static ScanResult scanAssemblerAndAttachedBlock(Level level, BlockPos assemblerPos, Direction supportDirection) {
         BlockState assemblerState = level.getBlockState(assemblerPos);
         if (!canAssemble(level, assemblerPos, assemblerState)) {
             return ScanResult.fail("no_blocks");
@@ -45,18 +50,18 @@ public final class ShipStructureScanner {
             return ScanResult.fail("block_entity_unsupported");
         }
 
-        BlockPos belowPos = assemblerPos.below();
-        BlockState belowState = level.getBlockState(belowPos);
-        if (!canAssemble(level, belowPos, belowState)) {
+        BlockPos supportPos = assemblerPos.relative(supportDirection);
+        BlockState supportState = level.getBlockState(supportPos);
+        if (!canAssemble(level, supportPos, supportState)) {
             return ScanResult.fail("no_support_block");
         }
-        if (belowState.hasBlockEntity()) {
+        if (supportState.hasBlockEntity()) {
             return ScanResult.fail("block_entity_unsupported");
         }
 
         ShipStructure structure = new ShipStructure();
         structure.put(BlockPos.ZERO, assemblerState);
-        structure.put(belowPos.subtract(assemblerPos), belowState);
+        structure.put(supportPos.subtract(assemblerPos), supportState);
         return ScanResult.ok(structure);
     }
 
