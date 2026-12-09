@@ -1,0 +1,81 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.1.1'
+
+      - name: Build mod jar
+        run: gradle clean build --stacktrace
+
+      - name: Collect release artifacts
+        id: artifacts
+        run: |
+          mkdir -p dist
+          find build/libs -maxdepth 1 -type f -name "*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" -exec cp {} dist/ \;
+          echo "Built artifacts:"
+          ls -lh dist/
+          JAR_FILE=$(ls dist/*.jar | head -n 1)
+          echo "jar_file=${JAR_FILE}" >> "$GITHUB_OUTPUT"
+          echo "jar_name=$(basename "${JAR_FILE}")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: astranautics-mod-jar
+          path: dist/*.jar
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^mod_version=' gradle.properties | cut -d'=' -f2)
+          MC_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d'=' -f2)
+          FORGE_VERSION=$(grep '^forge_version=' gradle.properties | cut -d'=' -f2)
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="v${VERSION}"
+          TITLE="Astra Nautics v${VERSION} (Forge ${MC_VERSION})"
+          NOTES="Automated build for Minecraft Forge ${MC_VERSION}.
+
+- Mod: Astra Nautics
+- Version: ${VERSION}
+- Minecraft: ${MC_VERSION}
+- Forge: ${FORGE_VERSION}
+- Commit: ${GITHUB_SHA}
+- Build: ${GITHUB_RUN_NUMBER}"
+
+          # If a release for this tag already exists, update it; otherwise create it.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, uploading assets with --clobber..."
+            gh release upload "$TAG" dist/*.jar --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/*.jar \
+              --title "$TITLE" \
+              --target "${GITHUB_SHA}" \
+              --notes "$NOTES"
+          fi
