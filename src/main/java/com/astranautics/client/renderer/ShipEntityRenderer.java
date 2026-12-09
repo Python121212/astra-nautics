@@ -3,6 +3,7 @@ package com.astranautics.client.renderer;
 import com.astranautics.content.ship.ShipEntity;
 import com.astranautics.content.ship.ShipStructure;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -13,6 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 
 public class ShipEntityRenderer extends EntityRenderer<ShipEntity> {
     private final BlockRenderDispatcher blockRenderer;
@@ -31,9 +33,18 @@ public class ShipEntityRenderer extends EntityRenderer<ShipEntity> {
             return;
         }
 
+        Vec3 center = structure.getCenterOfMass();
+
         poseStack.pushPose();
 
-        // Render each block at its relative position. The entity origin transform is already applied.
+        // Rotate around the structure's center of mass.
+        poseStack.translate(center.x, center.y, center.z);
+        poseStack.mulPose(Axis.YP.rotationDegrees(entity.getShipRotYaw()));
+        poseStack.mulPose(Axis.XP.rotationDegrees(entity.getShipRotPitch()));
+        poseStack.mulPose(Axis.ZP.rotationDegrees(entity.getShipRotRoll()));
+        poseStack.translate(-center.x, -center.y, -center.z);
+
+        // Render each block at its relative position.
         for (var entry : structure.getBlocks().entrySet()) {
             BlockPos rel = entry.getKey();
             BlockState state = entry.getValue();

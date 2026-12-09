@@ -7,6 +7,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,10 +18,12 @@ import java.util.Map;
 public class ShipStructure {
     private final Map<BlockPos, BlockState> blocks = new LinkedHashMap<>();
     private transient List<BlockPos> hullCache;
+    private transient Vec3 centerOfMass;
 
     public void put(BlockPos relativePos, BlockState state) {
         blocks.put(relativePos.immutable(), state);
         hullCache = null;
+        centerOfMass = null;
     }
 
     public BlockState get(BlockPos relativePos) {
@@ -41,6 +44,26 @@ public class ShipStructure {
 
     public boolean isEmpty() {
         return blocks.isEmpty();
+    }
+
+    public Vec3 getCenterOfMass() {
+        if (centerOfMass == null) {
+            if (blocks.isEmpty()) {
+                centerOfMass = Vec3.ZERO;
+            } else {
+                double sx = 0.0D;
+                double sy = 0.0D;
+                double sz = 0.0D;
+                for (BlockPos pos : blocks.keySet()) {
+                    sx += pos.getX() + 0.5D;
+                    sy += pos.getY() + 0.5D;
+                    sz += pos.getZ() + 0.5D;
+                }
+                double n = blocks.size();
+                centerOfMass = new Vec3(sx / n, sy / n, sz / n);
+            }
+        }
+        return centerOfMass;
     }
 
     /**
