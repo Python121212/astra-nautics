@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "astranautics:block/physics_assembler"
+    }
+  }
+}
