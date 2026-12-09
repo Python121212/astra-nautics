@@ -1,7 +1,18 @@
 {
   "variants": {
-    "": {
-      "model": "astranautics:block/physics_assembler"
-    }
+    "face=floor,facing=north": { "model": "astranautics:block/physics_assembler" },
+    "face=floor,facing=east":  { "model": "astranautics:block/physics_assembler", "y": 90 },
+    "face=floor,facing=south": { "model": "astranautics:block/physics_assembler", "y": 180 },
+    "face=floor,facing=west":  { "model": "astranautics:block/physics_assembler", "y": 270 },
+
+    "face=wall,facing=north": { "model": "astranautics:block/physics_assembler", "x": 90 },
+    "face=wall,facing=east":  { "model": "astranautics:block/physics_assembler", "x": 90, "y": 90 },
+    "face=wall,facing=south": { "model": "astranautics:block/physics_assembler", "x": 90, "y": 180 },
+    "face=wall,facing=west":  { "model": "astranautics:block/physics_assembler", "x": 90, "y": 270 },
+
+    "face=ceiling,facing=north": { "model": "astranautics:block/physics_assembler", "x": 180, "y": 180 },
+    "face=ceiling,facing=east":  { "model": "astranautics:block/physics_assembler", "x": 180, "y": 270 },
+    "face=ceiling,facing=south": { "model": "astranautics:block/physics_assembler", "x": 180 },
+    "face=ceiling,facing=west":  { "model": "astranautics:block/physics_assembler", "x": 180, "y": 90 }
   }
 }

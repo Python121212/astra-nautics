@@ -80,9 +80,6 @@ public class PhysicsAssemblerMenu extends AbstractContainerMenu {
         }
 
         Level level = player.level();
-        if (!(level instanceof ServerLevel serverLevel)) {
-            return false;
-        }
         if (!level.isLoaded(this.blockPos)) {
             return false;
         }
@@ -90,35 +87,11 @@ public class PhysicsAssemblerMenu extends AbstractContainerMenu {
             return false;
         }
 
-        // No-glue mode: assembler + block directly below.
-        ShipStructureScanner.ScanResult result = ShipStructureScanner.scanAssemblerAndBelow(level, this.blockPos);
-        if (!result.success()) {
-            player.displayClientMessage(errorMessage(result.error()), true);
-            return false;
+        boolean success = PhysicsAssemblerBlock.tryAssemble(level, this.blockPos, player);
+        if (success) {
+            player.closeContainer();
         }
-
-        ShipStructure structure = result.structure();
-        if (structure.size() < 2) {
-            player.displayClientMessage(Component.translatable("message.astranautics.too_small"), true);
-            return false;
-        }
-
-        // Remove assembled blocks from the world before spawning the entity.
-        // Flags: UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE | UPDATE_SUPPRESS_DROPS
-        for (BlockPos relative : structure.getBlocks().keySet()) {
-            BlockPos worldPos = this.blockPos.offset(relative);
-            level.setBlock(worldPos, Blocks.AIR.defaultBlockState(), 2 | 16 | 32);
-        }
-
-        ShipEntity ship = new ShipEntity(serverLevel, structure, Vec3.atLowerCornerOf(this.blockPos));
-        serverLevel.addFreshEntity(ship);
-
-        AstraNautics.LOGGER.info("[Astra Nautics] Assembled ship ({} blocks) at {} by {}.",
-                structure.size(), this.blockPos, player.getGameProfile().getName());
-        player.displayClientMessage(Component.translatable("message.astranautics.assembled", structure.size()), true);
-
-        player.closeContainer();
-        return true;
+        return success;
     }
 
     private boolean disassemble(Player player) {
