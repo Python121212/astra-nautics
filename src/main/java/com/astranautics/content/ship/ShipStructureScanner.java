@@ -32,6 +32,34 @@ public final class ShipStructureScanner {
     private ShipStructureScanner() {
     }
 
+    /**
+     * No-glue assembly mode (default): assembles the assembler itself and the block directly below it.
+     * This matches the base Create Aeronautics behavior where glue is required to include more blocks.
+     */
+    public static ScanResult scanAssemblerAndBelow(Level level, BlockPos assemblerPos) {
+        BlockState assemblerState = level.getBlockState(assemblerPos);
+        if (!canAssemble(level, assemblerPos, assemblerState)) {
+            return ScanResult.fail("no_blocks");
+        }
+        if (assemblerState.hasBlockEntity()) {
+            return ScanResult.fail("block_entity_unsupported");
+        }
+
+        BlockPos belowPos = assemblerPos.below();
+        BlockState belowState = level.getBlockState(belowPos);
+        if (!canAssemble(level, belowPos, belowState)) {
+            return ScanResult.fail("no_support_block");
+        }
+        if (belowState.hasBlockEntity()) {
+            return ScanResult.fail("block_entity_unsupported");
+        }
+
+        ShipStructure structure = new ShipStructure();
+        structure.put(BlockPos.ZERO, assemblerState);
+        structure.put(belowPos.subtract(assemblerPos), belowState);
+        return ScanResult.ok(structure);
+    }
+
     public static ScanResult scan(Level level, BlockPos assemblerPos) {
         return scan(level, assemblerPos, DEFAULT_MAX_BLOCKS, DEFAULT_MAX_RADIUS);
     }

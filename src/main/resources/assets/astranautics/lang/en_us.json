@@ -1,12 +1,20 @@
 {
   "block.astranautics.physics_assembler": "Physics Assembler",
   "itemGroup.astranautics.main": "Astra Nautics",
+  "entity.astranautics.ship": "Assembled Ship",
+  "gui.astranautics.physics_assembler": "Physics Assembler",
+  "gui.astranautics.physics_assembler.assemble": "Assemble",
+  "gui.astranautics.physics_assembler.disassemble": "Disassemble",
+  "gui.astranautics.physics_assembler.state_assembled": "Assembled",
+  "gui.astranautics.physics_assembler.state_disassembled": "Disassembled",
+  "gui.astranautics.physics_assembler.hint": "Drag the lever up or down",
   "message.astranautics.assembled": "Assembled ship (%s blocks).",
   "message.astranautics.assemble_failed": "Failed to assemble ship.",
   "message.astranautics.too_many_blocks": "Cannot assemble: too many connected blocks.",
   "message.astranautics.no_blocks": "Cannot assemble: no assemblable blocks found.",
+  "message.astranautics.no_support_block": "Cannot assemble: place the assembler on top of a block.",
   "message.astranautics.block_entity_unsupported": "Cannot assemble: connected block entities are not supported yet.",
   "message.astranautics.too_small": "Cannot assemble: connect at least one more block to the assembler.",
   "message.astranautics.ship_moving": "Cannot disassemble while the ship is moving.",
-  "entity.astranautics.ship": "Assembled Ship"
+  "message.astranautics.ship_not_found": "Ship not found."
 }

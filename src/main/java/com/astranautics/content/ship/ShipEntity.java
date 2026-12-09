@@ -1,6 +1,7 @@
 package com.astranautics.content.ship;
 
 import com.astranautics.AstraNautics;
+import com.astranautics.content.assembler.PhysicsAssemblerMenu;
 import com.astranautics.registry.ModEntityTypes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -16,6 +17,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.entity.IEntityAdditionalSpawnData;
@@ -101,12 +104,19 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             return InteractionResult.SUCCESS;
         }
 
-        if (this.getDeltaMovement().lengthSqr() > 0.25D) {
-            player.displayClientMessage(Component.translatable("message.astranautics.ship_moving"), true);
-            return InteractionResult.CONSUME;
+        if (player instanceof ServerPlayer serverPlayer) {
+            NetworkHooks.openScreen(serverPlayer,
+                    new SimpleMenuProvider(
+                            (windowId, inv, p) -> new PhysicsAssemblerMenu(windowId, inv, this.getId()),
+                            Component.translatable("gui.astranautics.physics_assembler")),
+                    buf -> {
+                        buf.writeEnum(PhysicsAssemblerMenu.Mode.SHIP);
+                        buf.writeBlockPos(BlockPos.ZERO);
+                        buf.writeVarInt(this.getId());
+                        buf.writeBoolean(true);
+                    });
         }
 
-        this.disassemble();
         return InteractionResult.CONSUME;
     }
 

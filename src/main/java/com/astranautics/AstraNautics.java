@@ -3,6 +3,7 @@ package com.astranautics;
 import com.astranautics.registry.ModBlocks;
 import com.astranautics.registry.ModCreativeTabs;
 import com.astranautics.registry.ModEntityTypes;
+import com.astranautics.registry.ModMenuTypes;
 import com.mojang.logging.LogUtils;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -21,6 +22,7 @@ public class AstraNautics {
 
         ModBlocks.register(modEventBus);
         ModEntityTypes.register(modEventBus);
+        ModMenuTypes.register(modEventBus);
         ModCreativeTabs.register(modEventBus);
 
         modEventBus.addListener(this::commonSetup);
