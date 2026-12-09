@@ -10,14 +10,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class ShipPhysics {
-    private static final double GRAVITY = 0.04;
-    private static final double AIR_DRAG = 0.98;
-    private static final double GROUND_FRICTION = 0.80;
-    private static final double MAX_SPEED = 1.5;
-    private static final double MIN_VELOCITY = 0.001;
-    private static final double STEP = 0.2;
-    private static final double ANGULAR_DAMPING = 0.90;
-    private static final double MIN_ANGULAR_VELOCITY = 0.01;
+    private static final double GRAVITY = 0.04D;
+    private static final double LINEAR_DRAG = 0.985D;
+    private static final double GROUND_FRICTION = 0.82D;
+    private static final double ANGULAR_DAMPING = 0.92D;
+    private static final double MAX_SPEED = 1.5D;
+    private static final double MAX_ANGULAR_SPEED = 12.0D; // degrees/tick
+    private static final double MIN_VELOCITY = 0.001D;
+    private static final double MIN_ANGULAR_VELOCITY = 0.01D;
+    private static final double STEP = 0.2D;
 
     private ShipPhysics() {
     }
@@ -34,18 +35,21 @@ public final class ShipPhysics {
         }
 
         Vec3 velocity = ship.getDeltaMovement();
+        Vec3 angularVelocity = ship.getAngularVelocity(); // degrees/tick (pitch, yaw, roll)
 
         // Apply gravity.
-        velocity = velocity.add(0.0, -GRAVITY, 0.0);
+        velocity = velocity.add(0.0D, -GRAVITY, 0.0D);
 
-        // Clamp speed.
+        // Clamp speeds.
         velocity = clamp(velocity, -MAX_SPEED, MAX_SPEED);
+        angularVelocity = clamp(angularVelocity, -MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED);
 
-        // Air drag.
-        velocity = new Vec3(velocity.x * AIR_DRAG, velocity.y * AIR_DRAG, velocity.z * AIR_DRAG);
-        if (Math.abs(velocity.x) < MIN_VELOCITY) velocity = new Vec3(0.0, velocity.y, velocity.z);
-        if (Math.abs(velocity.y) < MIN_VELOCITY) velocity = new Vec3(velocity.x, 0.0, velocity.z);
-        if (Math.abs(velocity.z) < MIN_VELOCITY) velocity = new Vec3(velocity.x, velocity.y, 0.0);
+        // Drag.
+        velocity = new Vec3(velocity.x * LINEAR_DRAG, velocity.y * LINEAR_DRAG, velocity.z * LINEAR_DRAG);
+        angularVelocity = angularVelocity.scale(ANGULAR_DAMPING);
+
+        velocity = zeroSmall(velocity, MIN_VELOCITY);
+        angularVelocity = zeroSmall(angularVelocity, MIN_ANGULAR_VELOCITY);
 
         List<BlockPos> hull = structure.getHullBlocks();
         if (hull.isEmpty()) {
@@ -56,67 +60,78 @@ public final class ShipPhysics {
         float pitch = ship.getShipRotPitch();
         float yaw = ship.getShipRotYaw();
         float roll = ship.getShipRotRoll();
-        Vec3 center = structure.getCenterOfMass();
+        Vec3 comLocal = structure.getCenterOfMass();
+        Vec3 inertia = structure.getInertia();
 
         boolean onGround = false;
+        int solverIterations = 2;
 
-        MoveResult xResult = moveAxis(level, hull, origin, center, pitch, yaw, roll, velocity.x, Axis.X);
-        origin = xResult.origin;
-        if (xResult.hit) {
-            velocity = new Vec3(0.0, velocity.y, velocity.z);
-        }
-
-        MoveResult yResult = moveAxis(level, hull, origin, center, pitch, yaw, roll, velocity.y, Axis.Y);
-        origin = yResult.origin;
-        if (yResult.hit) {
-            if (velocity.y < 0.0) {
-                onGround = true;
+        // Linear movement with per-block collision response.
+        for (int i = 0; i < solverIterations; i++) {
+            MoveResult xResult = moveAxis(level, structure, hull, origin, comLocal, pitch, yaw, roll, velocity.x, Axis.X);
+            origin = xResult.origin;
+            if (xResult.hit) {
+                velocity = new Vec3(0.0D, velocity.y, velocity.z);
+                angularVelocity = dampAngularOnLinearHit(angularVelocity, Axis.X);
             }
-            velocity = new Vec3(velocity.x, 0.0, velocity.z);
+
+            MoveResult yResult = moveAxis(level, structure, hull, origin, comLocal, pitch, yaw, roll, velocity.y, Axis.Y);
+            origin = yResult.origin;
+            if (yResult.hit) {
+                if (velocity.y < 0.0D) {
+                    onGround = true;
+                    // Ground support creates tipping torque when COM is off support.
+                    angularVelocity = applySupportTorque(level, structure, hull, origin, comLocal, pitch, yaw, roll, velocity, angularVelocity, inertia);
+                    velocity = new Vec3(velocity.x * GROUND_FRICTION, 0.0D, velocity.z * GROUND_FRICTION);
+                } else {
+                    velocity = new Vec3(velocity.x, 0.0D, velocity.z);
+                }
+            }
+
+            MoveResult zResult = moveAxis(level, structure, hull, origin, comLocal, pitch, yaw, roll, velocity.z, Axis.Z);
+            origin = zResult.origin;
+            if (zResult.hit) {
+                velocity = new Vec3(velocity.x, velocity.y, 0.0D);
+                angularVelocity = dampAngularOnLinearHit(angularVelocity, Axis.Z);
+            }
         }
 
-        MoveResult zResult = moveAxis(level, hull, origin, center, pitch, yaw, roll, velocity.z, Axis.Z);
-        origin = zResult.origin;
-        if (zResult.hit) {
-            velocity = new Vec3(velocity.x, velocity.y, 0.0);
+        // Angular integration.
+        float newPitch = pitch + (float) angularVelocity.x;
+        float newYaw = yaw + (float) angularVelocity.y;
+        float newRoll = roll + (float) angularVelocity.z;
+
+        // Resolve rotational collisions with a few correction attempts.
+        if (collidesAt(level, hull, origin, comLocal, newPitch, newYaw, newRoll)) {
+            CollisionPush push = computeCollisionPush(level, hull, origin, comLocal, newPitch, newYaw, newRoll);
+            if (push != null) {
+                origin = origin.add(push.translation);
+                velocity = velocity.add(push.velocityImpulse);
+            }
+
+            if (collidesAt(level, hull, origin, comLocal, newPitch, newYaw, newRoll)) {
+                // Revert rotation if still colliding; keep linear correction.
+                newPitch = pitch;
+                newYaw = yaw;
+                newRoll = roll;
+                angularVelocity = angularVelocity.scale(-0.15D);
+            } else {
+                angularVelocity = angularVelocity.scale(0.75D);
+            }
         }
 
-        if (onGround) {
-            velocity = new Vec3(velocity.x * GROUND_FRICTION, velocity.y, velocity.z * GROUND_FRICTION);
-            if (Math.abs(velocity.x) < MIN_VELOCITY) velocity = new Vec3(0.0, velocity.y, velocity.z);
-            if (Math.abs(velocity.z) < MIN_VELOCITY) velocity = new Vec3(velocity.x, velocity.y, 0.0);
+        // Small settling when resting.
+        if (onGround && velocity.lengthSqr() < 0.0008D && angularVelocity.lengthSqr() < 0.04D) {
+            newPitch = approachAngle(newPitch, 2.0F);
+            newRoll = approachAngle(newRoll, 2.0F);
+            angularVelocity = angularVelocity.scale(0.5D);
+            velocity = new Vec3(velocity.x * 0.7D, velocity.y, velocity.z * 0.7D);
+            if (Math.abs(normalizeAngle(newPitch)) < 0.3F) newPitch = snapToZero(newPitch);
+            if (Math.abs(normalizeAngle(newRoll)) < 0.3F) newRoll = snapToZero(newRoll);
         }
 
-        // Angular integration (tipping/rolling).
-        Vec3 angVel = ship.getAngularVelocity();
-        angVel = angVel.scale(ANGULAR_DAMPING);
-        if (Math.abs(angVel.x) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(0.0D, angVel.y, angVel.z);
-        if (Math.abs(angVel.y) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(angVel.x, 0.0D, angVel.z);
-        if (Math.abs(angVel.z) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(angVel.x, angVel.y, 0.0D);
-
-        float newPitch = pitch + (float) angVel.x;
-        float newYaw = yaw + (float) angVel.y;
-        float newRoll = roll + (float) angVel.z;
-
-        // If rotation causes collision, revert rotation and damp angular velocity.
-        if (collidesAt(level, hull, origin, center, newPitch, newYaw, newRoll)) {
-            newPitch = pitch;
-            newYaw = yaw;
-            newRoll = roll;
-            angVel = angVel.scale(-0.2D);
-            if (Math.abs(angVel.x) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(0.0D, angVel.y, angVel.z);
-            if (Math.abs(angVel.y) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(angVel.x, 0.0D, angVel.z);
-            if (Math.abs(angVel.z) < MIN_ANGULAR_VELOCITY) angVel = new Vec3(angVel.x, angVel.y, 0.0D);
-        }
-
-        // Simple settling: if nearly still and on ground, ease rotation toward nearest 90 degrees.
-        if (onGround && velocity.lengthSqr() < 0.0004D && angVel.lengthSqr() < 0.01D) {
-            newPitch = approachAngle(newPitch);
-            newRoll = approachAngle(newRoll);
-            if (Math.abs(normalizeAngle(newPitch)) < 0.5F) newPitch = 0.0F;
-            if (Math.abs(normalizeAngle(newRoll)) < 0.5F) newRoll = 0.0F;
-            angVel = Vec3.ZERO;
-        }
+        velocity = zeroSmall(velocity, MIN_VELOCITY);
+        angularVelocity = zeroSmall(angularVelocity, MIN_ANGULAR_VELOCITY);
 
         ship.setOnGroundShip(onGround);
         ship.setDeltaMovement(velocity);
@@ -124,10 +139,11 @@ public final class ShipPhysics {
         ship.setShipRotPitch(newPitch);
         ship.setShipRotYaw(newYaw);
         ship.setShipRotRoll(newRoll);
-        ship.setAngularVelocity(angVel);
+        ship.setAngularVelocity(angularVelocity);
     }
 
-    private static MoveResult moveAxis(Level level, List<BlockPos> hull, Vec3 origin, Vec3 center,
+    private static MoveResult moveAxis(Level level, ShipStructure structure, List<BlockPos> hull,
+                                       Vec3 origin, Vec3 center,
                                        float pitch, float yaw, float roll,
                                        double amount, Axis axis) {
         if (Math.abs(amount) < 1.0E-7) {
@@ -154,6 +170,108 @@ public final class ShipPhysics {
         return new MoveResult(current, hit);
     }
 
+    private static Vec3 applySupportTorque(Level level, ShipStructure structure, List<BlockPos> hull,
+                                           Vec3 origin, Vec3 comLocal,
+                                           float pitch, float yaw, float roll,
+                                           Vec3 velocity, Vec3 angularVelocity, Vec3 inertia) {
+        // When landing, unsupported mass around the COM creates tipping torque.
+        int supportCount = 0;
+        double supportAvgX = 0.0D;
+        double supportAvgZ = 0.0D;
+
+        for (BlockPos rel : hull) {
+            Vec3 worldCenter = blockWorldCenter(origin, rel, comLocal, pitch, yaw, roll);
+            AABB blockBox = aabbAt(worldCenter);
+            // Support if there is solid world just below this block.
+            AABB belowProbe = blockBox.move(0.0D, -0.15D, 0.0D).deflate(0.05D);
+            if (collidesWithWorld(level, belowProbe)) {
+                supportCount++;
+                supportAvgX += worldCenter.x;
+                supportAvgZ += worldCenter.z;
+            }
+        }
+
+        if (supportCount == 0) {
+            // No direct support: let it fall/rotate naturally.
+            return angularVelocity.add(0.0D, 0.0D, 0.0D);
+        }
+
+        Vec3 comWorld = origin.add(comLocal);
+        double supportX = supportAvgX / supportCount;
+        double supportZ = supportAvgZ / supportCount;
+
+        double leverX = comWorld.x - supportX;
+        double leverZ = comWorld.z - supportZ;
+
+        // Larger lever arm => stronger tipping tendency.
+        double pitchTorque = -leverZ * 1.8D;
+        double rollTorque = leverX * 1.8D;
+
+        // Dampen yaw when resting on ground.
+        Vec3 result = angularVelocity.add(pitchTorque, -angularVelocity.y * 0.2D, rollTorque);
+
+        // If mostly centered over support, settle.
+        if (Math.abs(leverX) < 0.2D && Math.abs(leverZ) < 0.2D && Math.abs(velocity.x) < 0.05D && Math.abs(velocity.z) < 0.05D) {
+            result = new Vec3(result.x * 0.6D, result.y * 0.4D, result.z * 0.6D);
+        }
+
+        // Limit by inertia-ish factor so big ships tip slower.
+        double inertiaFactor = Math.max(1.0D, (inertia.x + inertia.z) / 40.0D);
+        return result.scale(1.0D / Math.min(2.5D, inertiaFactor));
+    }
+
+    private static CollisionPush computeCollisionPush(Level level, List<BlockPos> hull, Vec3 origin, Vec3 center,
+                                                      float pitchDeg, float yawDeg, float rollDeg) {
+        double pushX = 0.0D;
+        double pushY = 0.0D;
+        double pushZ = 0.0D;
+        int count = 0;
+
+        for (BlockPos rel : hull) {
+            AABB blockBox = blockWorldAabb(origin, rel, center, pitchDeg, yawDeg, rollDeg);
+            AABB query = blockBox.deflate(1.0E-5);
+            for (VoxelShape shape : level.getBlockCollisions(null, query)) {
+                if (shape.isEmpty()) continue;
+                for (AABB worldBox : shape.toAabbs()) {
+                    if (!worldBox.intersects(blockBox)) continue;
+                    double ox1 = worldBox.maxX - blockBox.minX;
+                    double ox2 = blockBox.maxX - worldBox.minX;
+                    double oy1 = worldBox.maxY - blockBox.minY;
+                    double oy2 = blockBox.maxY - worldBox.minY;
+                    double oz1 = worldBox.maxZ - blockBox.minZ;
+                    double oz2 = blockBox.maxZ - worldBox.minZ;
+
+                    double minX = Math.min(ox1, ox2);
+                    double minY = Math.min(oy1, oy2);
+                    double minZ = Math.min(oz1, oz2);
+
+                    if (minY <= minX && minY <= minZ) {
+                        pushY += (oy1 < oy2) ? oy1 : -oy2;
+                    } else if (minX <= minZ) {
+                        pushX += (ox1 < ox2) ? ox1 : -ox2;
+                    } else {
+                        pushZ += (oz1 < oz2) ? oz1 : -oz2;
+                    }
+                    count++;
+                }
+            }
+        }
+
+        if (count == 0) {
+            return null;
+        }
+
+        // Small correction only; linear solver handles most of it.
+        double scale = 0.15D;
+        Vec3 translation = new Vec3(pushX * scale, pushY * scale, pushZ * scale);
+        Vec3 velImpulse = new Vec3(
+                Math.abs(pushX) > 0 ? Math.copySign(0.02D, pushX) : 0.0D,
+                Math.abs(pushY) > 0 ? Math.copySign(0.02D, pushY) : 0.0D,
+                Math.abs(pushZ) > 0 ? Math.copySign(0.02D, pushZ) : 0.0D
+        );
+        return new CollisionPush(translation, velImpulse);
+    }
+
     /**
      * Block-based collision check: treats every ship hull block as a full 1x1x1 collider.
      * Block positions are rotated around the structure center of mass.
@@ -163,7 +281,6 @@ public final class ShipPhysics {
         for (BlockPos rel : hull) {
             AABB blockBox = blockWorldAabb(origin, rel, center, pitchDeg, yawDeg, rollDeg);
 
-            // Defensive: skip if far outside world bounds.
             if (blockBox.minY < level.getMinBuildHeight() - 1 || blockBox.maxY > level.getMaxBuildHeight() + 1) {
                 return true;
             }
@@ -171,7 +288,6 @@ public final class ShipPhysics {
             if (!level.hasChunksAt(
                     BlockPos.containing(blockBox.minX, blockBox.minY, blockBox.minZ),
                     BlockPos.containing(blockBox.maxX, blockBox.maxY, blockBox.maxZ))) {
-                // Treat unloaded chunks as solid to avoid falling into void / desync.
                 return true;
             }
 
@@ -183,7 +299,6 @@ public final class ShipPhysics {
     }
 
     private static boolean collidesWithWorld(Level level, AABB box) {
-        // Shrink slightly to avoid false positives on exact-touching faces.
         AABB query = box.deflate(1.0E-5);
         Iterable<VoxelShape> collisions = level.getBlockCollisions(null, query);
         for (VoxelShape shape : collisions) {
@@ -196,9 +311,18 @@ public final class ShipPhysics {
 
     private static AABB blockWorldAabb(Vec3 origin, BlockPos rel, Vec3 center,
                                        float pitchDeg, float yawDeg, float rollDeg) {
+        Vec3 worldCenter = blockWorldCenter(origin, rel, center, pitchDeg, yawDeg, rollDeg);
+        return aabbAt(worldCenter);
+    }
+
+    private static Vec3 blockWorldCenter(Vec3 origin, BlockPos rel, Vec3 center,
+                                         float pitchDeg, float yawDeg, float rollDeg) {
         Vec3 local = new Vec3(rel.getX() + 0.5D, rel.getY() + 0.5D, rel.getZ() + 0.5D).subtract(center);
         Vec3 rotated = rotateLocal(local, pitchDeg, yawDeg, rollDeg);
-        Vec3 worldCenter = origin.add(center).add(rotated);
+        return origin.add(center).add(rotated);
+    }
+
+    private static AABB aabbAt(Vec3 worldCenter) {
         return new AABB(worldCenter.x - 0.5D, worldCenter.y - 0.5D, worldCenter.z - 0.5D,
                 worldCenter.x + 0.5D, worldCenter.y + 0.5D, worldCenter.z + 0.5D);
     }
@@ -208,27 +332,27 @@ public final class ShipPhysics {
         double y = v.y;
         double z = v.z;
 
-        double yaw = Math.toRadians(yawDeg);
-        double pitch = Math.toRadians(pitchDeg);
-        double roll = Math.toRadians(rollDeg);
+        double yawRad = Math.toRadians(yawDeg);
+        double pitchRad = Math.toRadians(pitchDeg);
+        double rollRad = Math.toRadians(rollDeg);
 
         // Yaw around Y
-        double cosY = Math.cos(yaw);
-        double sinY = Math.sin(yaw);
+        double cosY = Math.cos(yawRad);
+        double sinY = Math.sin(yawRad);
         double x1 = x * cosY + z * sinY;
         double z1 = -x * sinY + z * cosY;
         double y1 = y;
 
         // Pitch around X
-        double cosP = Math.cos(pitch);
-        double sinP = Math.sin(pitch);
+        double cosP = Math.cos(pitchRad);
+        double sinP = Math.sin(pitchRad);
         double y2 = y1 * cosP - z1 * sinP;
         double z2 = y1 * sinP + z1 * cosP;
         double x2 = x1;
 
         // Roll around Z
-        double cosR = Math.cos(roll);
-        double sinR = Math.sin(roll);
+        double cosR = Math.cos(rollRad);
+        double sinR = Math.sin(rollRad);
         double x3 = x2 * cosR - y2 * sinR;
         double y3 = x2 * sinR + y2 * cosR;
         double z3 = z2;
@@ -252,6 +376,21 @@ public final class ShipPhysics {
         );
     }
 
+    private static Vec3 zeroSmall(Vec3 v, double eps) {
+        double x = Math.abs(v.x) < eps ? 0.0D : v.x;
+        double y = Math.abs(v.y) < eps ? 0.0D : v.y;
+        double z = Math.abs(v.z) < eps ? 0.0D : v.z;
+        return new Vec3(x, y, z);
+    }
+
+    private static Vec3 dampAngularOnLinearHit(Vec3 angularVelocity, Axis axis) {
+        return switch (axis) {
+            case X -> new Vec3(angularVelocity.x, angularVelocity.y * 0.9D, angularVelocity.z * 0.7D);
+            case Y -> new Vec3(angularVelocity.x * 0.8D, angularVelocity.y * 0.8D, angularVelocity.z * 0.8D);
+            case Z -> new Vec3(angularVelocity.x * 0.7D, angularVelocity.y * 0.9D, angularVelocity.z);
+        };
+    }
+
     private static float normalizeAngle(float angle) {
         float a = angle % 360.0F;
         if (a > 180.0F) a -= 360.0F;
@@ -259,15 +398,20 @@ public final class ShipPhysics {
         return a;
     }
 
-    private static float approachAngle(float angle) {
+    private static float approachAngle(float angle, float step) {
         float normalized = normalizeAngle(angle);
         float target = Math.round(normalized / 90.0F) * 90.0F;
         float diff = target - normalized;
-        if (Math.abs(diff) < 0.5F) {
-            return target + (angle - normalized);
+        if (Math.abs(diff) < 0.2F) {
+            return angle - normalized + target;
         }
-        float step = Math.copySign(Math.min(2.0F, Math.abs(diff)), diff);
-        return angle + step;
+        float delta = Math.copySign(Math.min(step, Math.abs(diff)), diff);
+        return angle + delta;
+    }
+
+    private static float snapToZero(float angle) {
+        float base = angle - normalizeAngle(angle);
+        return base;
     }
 
     private enum Axis {
@@ -275,5 +419,8 @@ public final class ShipPhysics {
     }
 
     private record MoveResult(Vec3 origin, boolean hit) {
+    }
+
+    private record CollisionPush(Vec3 translation, Vec3 velocityImpulse) {
     }
 }
