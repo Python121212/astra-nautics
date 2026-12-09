@@ -56,17 +56,9 @@ jobs:
           VERSION=$(grep '^mod_version=' gradle.properties | cut -d'=' -f2)
           MC_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d'=' -f2)
           FORGE_VERSION=$(grep '^forge_version=' gradle.properties | cut -d'=' -f2)
-          SHORT_SHA="${GITHUB_SHA::7}"
           TAG="v${VERSION}"
           TITLE="Astra Nautics v${VERSION} (Forge ${MC_VERSION})"
-          NOTES="Automated build for Minecraft Forge ${MC_VERSION}.
-
-- Mod: Astra Nautics
-- Version: ${VERSION}
-- Minecraft: ${MC_VERSION}
-- Forge: ${FORGE_VERSION}
-- Commit: ${GITHUB_SHA}
-- Build: ${GITHUB_RUN_NUMBER}"
+          NOTES="$(printf 'Automated build for Minecraft Forge %s.\n\n- Mod: Astra Nautics\n- Version: %s\n- Minecraft: %s\n- Forge: %s\n- Commit: %s\n- Build: %s' "$MC_VERSION" "$VERSION" "$MC_VERSION" "$FORGE_VERSION" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER")"
 
           # If a release for this tag already exists, update it; otherwise create it.
           if gh release view "$TAG" >/dev/null 2>&1; then
