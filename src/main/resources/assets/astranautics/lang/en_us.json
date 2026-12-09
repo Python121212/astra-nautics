@@ -1,0 +1,12 @@
+{
+  "block.astranautics.physics_assembler": "Physics Assembler",
+  "itemGroup.astranautics.main": "Astra Nautics",
+  "message.astranautics.assembled": "Assembled ship (%s blocks).",
+  "message.astranautics.assemble_failed": "Failed to assemble ship.",
+  "message.astranautics.too_many_blocks": "Cannot assemble: too many connected blocks.",
+  "message.astranautics.no_blocks": "Cannot assemble: no assemblable blocks found.",
+  "message.astranautics.block_entity_unsupported": "Cannot assemble: connected block entities are not supported yet.",
+  "message.astranautics.too_small": "Cannot assemble: connect at least one more block to the assembler.",
+  "message.astranautics.ship_moving": "Cannot disassemble while the ship is moving.",
+  "entity.astranautics.ship": "Assembled Ship"
+}

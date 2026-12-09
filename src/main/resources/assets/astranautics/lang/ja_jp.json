@@ -1,0 +1,12 @@
+{
+  "block.astranautics.physics_assembler": "物理アセンブラー",
+  "itemGroup.astranautics.main": "Astra Nautics",
+  "message.astranautics.assembled": "船を組み立てました（%s ブロック）。",
+  "message.astranautics.assemble_failed": "組み立てに失敗しました。",
+  "message.astranautics.too_many_blocks": "組み立て失敗：接続ブロック数が多すぎます。",
+  "message.astranautics.no_blocks": "組み立て失敗：組み立て可能なブロックが見つかりません。",
+  "message.astranautics.block_entity_unsupported": "組み立て失敗：ブロックエンティティを含む構造は未対応です。",
+  "message.astranautics.too_small": "組み立て失敗：アセンブラーにもう1つ以上ブロックを接続してください。",
+  "message.astranautics.ship_moving": "移動中の船は分解できません。",
+  "entity.astranautics.ship": "組み立て済み船体"
+}

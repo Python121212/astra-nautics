@@ -1,5 +1,8 @@
 package com.astranautics;
 
+import com.astranautics.registry.ModBlocks;
+import com.astranautics.registry.ModCreativeTabs;
+import com.astranautics.registry.ModEntityTypes;
 import com.mojang.logging.LogUtils;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -15,10 +18,15 @@ public class AstraNautics {
 
     public AstraNautics() {
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
-        modEventBus.addListener(this::commonSetup);
 
+        ModBlocks.register(modEventBus);
+        ModEntityTypes.register(modEventBus);
+        ModCreativeTabs.register(modEventBus);
+
+        modEventBus.addListener(this::commonSetup);
         MinecraftForge.EVENT_BUS.register(this);
-        LOGGER.info("[Astra Nautics] Mod initialized. Ready for launch.");
+
+        LOGGER.info("[Astra Nautics] Mod initialized.");
     }
 
     private void commonSetup(final FMLCommonSetupEvent event) {
