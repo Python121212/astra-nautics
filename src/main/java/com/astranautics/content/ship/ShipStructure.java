@@ -19,11 +19,23 @@ public class ShipStructure {
     private final Map<BlockPos, BlockState> blocks = new LinkedHashMap<>();
     private transient List<BlockPos> hullCache;
     private transient Vec3 centerOfMass;
+    private transient double mass;
+    private transient double invMass;
+    private transient Vec3 inertia;
+    private transient Vec3 invInertia;
 
     public void put(BlockPos relativePos, BlockState state) {
         blocks.put(relativePos.immutable(), state);
+        invalidateCache();
+    }
+
+    private void invalidateCache() {
         hullCache = null;
         centerOfMass = null;
+        mass = 0.0D;
+        invMass = 0.0D;
+        inertia = null;
+        invInertia = null;
     }
 
     public BlockState get(BlockPos relativePos) {
@@ -47,23 +59,75 @@ public class ShipStructure {
     }
 
     public Vec3 getCenterOfMass() {
-        if (centerOfMass == null) {
-            if (blocks.isEmpty()) {
-                centerOfMass = Vec3.ZERO;
-            } else {
-                double sx = 0.0D;
-                double sy = 0.0D;
-                double sz = 0.0D;
-                for (BlockPos pos : blocks.keySet()) {
-                    sx += pos.getX() + 0.5D;
-                    sy += pos.getY() + 0.5D;
-                    sz += pos.getZ() + 0.5D;
-                }
-                double n = blocks.size();
-                centerOfMass = new Vec3(sx / n, sy / n, sz / n);
-            }
-        }
+        ensurePhysicsProps();
         return centerOfMass;
+    }
+
+    public double getMass() {
+        ensurePhysicsProps();
+        return mass;
+    }
+
+    public double getInvMass() {
+        ensurePhysicsProps();
+        return invMass;
+    }
+
+    public Vec3 getInertia() {
+        ensurePhysicsProps();
+        return inertia;
+    }
+
+    public Vec3 getInvInertia() {
+        ensurePhysicsProps();
+        return invInertia;
+    }
+
+    private void ensurePhysicsProps() {
+        if (centerOfMass != null && mass > 0.0D && inertia != null && invInertia != null) {
+            return;
+        }
+
+        if (blocks.isEmpty()) {
+            centerOfMass = Vec3.ZERO;
+            mass = 1.0D;
+            invMass = 1.0D;
+            inertia = new Vec3(1.0D, 1.0D, 1.0D);
+            invInertia = new Vec3(1.0D, 1.0D, 1.0D);
+            return;
+        }
+
+        double sx = 0.0D;
+        double sy = 0.0D;
+        double sz = 0.0D;
+        for (BlockPos pos : blocks.keySet()) {
+            sx += pos.getX() + 0.5D;
+            sy += pos.getY() + 0.5D;
+            sz += pos.getZ() + 0.5D;
+        }
+        double n = blocks.size();
+        centerOfMass = new Vec3(sx / n, sy / n, sz / n);
+        mass = n;
+        invMass = 1.0D / mass;
+
+        double ixx = 0.0D;
+        double iyy = 0.0D;
+        double izz = 0.0D;
+        for (BlockPos pos : blocks.keySet()) {
+            double dx = (pos.getX() + 0.5D) - centerOfMass.x;
+            double dy = (pos.getY() + 0.5D) - centerOfMass.y;
+            double dz = (pos.getZ() + 0.5D) - centerOfMass.z;
+            // Unit cube (mass=1) inertia about center: 1/6 on each axis.
+            ixx += (dy * dy + dz * dz) + (1.0D / 6.0D);
+            iyy += (dx * dx + dz * dz) + (1.0D / 6.0D);
+            izz += (dx * dx + dy * dy) + (1.0D / 6.0D);
+        }
+
+        ixx = Math.max(1.0D, ixx);
+        iyy = Math.max(1.0D, iyy);
+        izz = Math.max(1.0D, izz);
+        inertia = new Vec3(ixx, iyy, izz);
+        invInertia = new Vec3(1.0D / ixx, 1.0D / iyy, 1.0D / izz);
     }
 
     /**
