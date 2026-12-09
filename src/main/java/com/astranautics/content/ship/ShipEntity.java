@@ -9,6 +9,9 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -17,7 +20,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.SoundType;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -30,8 +35,13 @@ import java.util.List;
 import java.util.Map;
 
 public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
+    private static final EntityDataAccessor<Float> DATA_ROT_PITCH = SynchedEntityData.defineId(ShipEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_ROT_YAW = SynchedEntityData.defineId(ShipEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_ROT_ROLL = SynchedEntityData.defineId(ShipEntity.class, EntityDataSerializers.FLOAT);
+
     private ShipStructure structure = new ShipStructure();
     private boolean onGroundShip = false;
+    private Vec3 angularVelocity = Vec3.ZERO; // degrees per tick (pitch, yaw, roll)
 
     public ShipEntity(EntityType<?> type, Level level) {
         super(type, level);
@@ -49,7 +59,9 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
 
     @Override
     protected void defineSynchedData() {
-        // Structure is synced via spawn data; no per-tick synced fields needed yet.
+        this.entityData.define(DATA_ROT_PITCH, 0.0F);
+        this.entityData.define(DATA_ROT_YAW, 0.0F);
+        this.entityData.define(DATA_ROT_ROLL, 0.0F);
     }
 
     @Override
@@ -167,17 +179,26 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
 
         Entity attacker = source.getEntity();
         if (attacker != null) {
-            Vec3 push = attacker.getLookAngle().normalize().scale(0.20D);
+            Vec3 push = attacker.getLookAngle().normalize().scale(0.22D);
             if (push.lengthSqr() < 1.0E-6D) {
                 push = this.position().subtract(attacker.position());
                 if (push.lengthSqr() < 1.0E-6D) {
-                    push = new Vec3(0.0D, 0.0D, 0.1D);
+                    push = new Vec3(0.0D, 0.0D, 0.12D);
                 } else {
-                    push = push.normalize().scale(0.20D);
+                    push = push.normalize().scale(0.22D);
                 }
             }
-            double pushY = Math.max(0.08D, Math.min(0.25D, push.y + 0.10D));
+            double pushY = Math.max(0.08D, Math.min(0.30D, push.y + 0.12D));
             this.setDeltaMovement(this.getDeltaMovement().add(push.x, pushY, push.z));
+
+            // Angular impulse: make the ship tip/roll when hit.
+            Vec3 ang = this.getAngularVelocity();
+            double spinPitch = -push.z * 10.0D;
+            double spinRoll = push.x * 10.0D;
+            double spinYaw = (push.x - push.z) * 2.0D;
+            this.setAngularVelocity(ang.add(spinPitch, spinYaw, spinRoll));
+
+            this.playShipHitSound();
             this.hasImpulse = true;
             return true;
         }
@@ -188,6 +209,8 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
 
         // Generic hit/punch fallback.
         this.setDeltaMovement(this.getDeltaMovement().add(0.0D, 0.10D, 0.0D));
+        this.setAngularVelocity(this.getAngularVelocity().add(4.0D, 0.0D, 2.0D));
+        this.playShipHitSound();
         this.hasImpulse = true;
         return true;
     }
@@ -294,6 +317,10 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             this.structure = ShipStructure.load(tag.getCompound("structure"));
         }
         this.onGroundShip = tag.getBoolean("onGroundShip");
+        this.setShipRotPitch(tag.getFloat("rotPitch"));
+        this.setShipRotYaw(tag.getFloat("rotYaw"));
+        this.setShipRotRoll(tag.getFloat("rotRoll"));
+        this.angularVelocity = new Vec3(tag.getDouble("angVelX"), tag.getDouble("angVelY"), tag.getDouble("angVelZ"));
         this.refreshBoundingBox();
     }
 
@@ -301,12 +328,21 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
     protected void addAdditionalSaveData(CompoundTag tag) {
         tag.put("structure", this.structure.save());
         tag.putBoolean("onGroundShip", this.onGroundShip);
+        tag.putFloat("rotPitch", this.getShipRotPitch());
+        tag.putFloat("rotYaw", this.getShipRotYaw());
+        tag.putFloat("rotRoll", this.getShipRotRoll());
+        tag.putDouble("angVelX", this.angularVelocity.x);
+        tag.putDouble("angVelY", this.angularVelocity.y);
+        tag.putDouble("angVelZ", this.angularVelocity.z);
     }
 
     @Override
     public void writeSpawnData(FriendlyByteBuf buffer) {
         CompoundTag tag = new CompoundTag();
         tag.put("structure", this.structure.save());
+        tag.putFloat("rotPitch", this.getShipRotPitch());
+        tag.putFloat("rotYaw", this.getShipRotYaw());
+        tag.putFloat("rotRoll", this.getShipRotRoll());
         buffer.writeNbt(tag);
     }
 
@@ -317,6 +353,11 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             this.structure = ShipStructure.load(tag.getCompound("structure"));
         } else {
             this.structure = new ShipStructure();
+        }
+        if (tag != null) {
+            this.setShipRotPitch(tag.getFloat("rotPitch"));
+            this.setShipRotYaw(tag.getFloat("rotYaw"));
+            this.setShipRotRoll(tag.getFloat("rotRoll"));
         }
         this.refreshBoundingBox();
     }
@@ -341,5 +382,56 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
 
     public void setOnGroundShip(boolean onGroundShip) {
         this.onGroundShip = onGroundShip;
+    }
+
+    public float getShipRotPitch() {
+        return this.entityData.get(DATA_ROT_PITCH);
+    }
+
+    public float getShipRotYaw() {
+        return this.entityData.get(DATA_ROT_YAW);
+    }
+
+    public float getShipRotRoll() {
+        return this.entityData.get(DATA_ROT_ROLL);
+    }
+
+    public void setShipRotPitch(float value) {
+        this.entityData.set(DATA_ROT_PITCH, value);
+    }
+
+    public void setShipRotYaw(float value) {
+        this.entityData.set(DATA_ROT_YAW, value);
+    }
+
+    public void setShipRotRoll(float value) {
+        this.entityData.set(DATA_ROT_ROLL, value);
+    }
+
+    public Vec3 getAngularVelocity() {
+        return this.angularVelocity;
+    }
+
+    public void setAngularVelocity(Vec3 angularVelocity) {
+        this.angularVelocity = angularVelocity;
+    }
+
+    public BlockState getRepresentativeBlockState() {
+        for (BlockState state : this.structure.getBlocks().values()) {
+            if (!state.isAir()) {
+                return state;
+            }
+        }
+        return net.minecraft.world.level.block.Blocks.IRON_BLOCK.defaultBlockState();
+    }
+
+    private void playShipHitSound() {
+        BlockState state = this.getRepresentativeBlockState();
+        BlockPos pos = BlockPos.containing(this.position());
+        SoundType soundType = state.getSoundType(this.level(), pos, this);
+        this.level().playSound(null, this.getX(), this.getY(), this.getZ(),
+                soundType.getHitSound(), SoundSource.BLOCKS,
+                (soundType.getVolume() + 1.0F) / 2.0F,
+                soundType.getPitch() * 0.8F);
     }
 }
