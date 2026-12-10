@@ -195,6 +195,26 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
         return false;
     }
 
+    public void destroyAndDrop() {
+        if (this.level().isClientSide || this.isRemoved()) {
+            return;
+        }
+
+        if (this.structure == null || this.structure.isEmpty()) {
+            this.discard();
+            return;
+        }
+
+        BlockPos origin = BlockPos.containing(this.position());
+        for (Map.Entry<BlockPos, BlockState> entry : this.structure.getBlocks().entrySet()) {
+            BlockPos worldPos = origin.offset(entry.getKey());
+            Block.dropResources(entry.getValue(), this.level(), worldPos);
+        }
+
+        AstraNautics.LOGGER.info("[Astra Nautics] Broke ship entity {} ({} blocks) at {}.", this.getId(), this.structure.size(), origin);
+        this.discard();
+    }
+
     @Override
     public boolean hurt(DamageSource source, float amount) {
         if (this.level().isClientSide || this.isRemoved()) {
@@ -202,32 +222,10 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
         }
 
         Entity attacker = source.getEntity();
-        if (attacker instanceof Player player && player.isSecondaryUseActive()) {
-            this.disassemble();
-            return true;
-        }
-        if (attacker != null) {
-            Vec3 push = attacker.getLookAngle().normalize().scale(0.22D);
-            if (push.lengthSqr() < 1.0E-6D) {
-                push = this.position().subtract(attacker.position());
-                if (push.lengthSqr() < 1.0E-6D) {
-                    push = new Vec3(0.0D, 0.0D, 0.12D);
-                } else {
-                    push = push.normalize().scale(0.22D);
-                }
-            }
-            double pushY = Math.max(0.08D, Math.min(0.30D, push.y + 0.12D));
-            this.setDeltaMovement(this.getDeltaMovement().add(push.x, pushY, push.z));
-
-            // Angular impulse: make the ship tip/roll when hit.
-            Vec3 ang = this.getAngularVelocity();
-            double spinPitch = -push.z * 10.0D;
-            double spinRoll = push.x * 10.0D;
-            double spinYaw = (push.x - push.z) * 2.0D;
-            this.setAngularVelocity(ang.add(spinPitch, spinYaw, spinRoll));
-
+        if (attacker instanceof Player) {
+            // Break the physicalized ship as one unit.
             this.playShipHitSound();
-            this.hasImpulse = true;
+            this.destroyAndDrop();
             return true;
         }
 
@@ -235,11 +233,8 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             return false;
         }
 
-        // Generic hit/punch fallback.
-        this.setDeltaMovement(this.getDeltaMovement().add(0.0D, 0.10D, 0.0D));
-        this.setAngularVelocity(this.getAngularVelocity().add(4.0D, 0.0D, 2.0D));
-        this.playShipHitSound();
-        this.hasImpulse = true;
+        // Generic hit fallback.
+        this.destroyAndDrop();
         return true;
     }
 
