@@ -21,18 +21,18 @@ import java.util.List;
  */
 public final class ShipPhysics {
     private static final double GRAVITY = 0.08D;
-    private static final double LINEAR_DAMPING = 0.985D;
-    private static final double ANGULAR_DAMPING = 0.90D;
+    private static final double LINEAR_DAMPING = 0.98D;
+    private static final double ANGULAR_DAMPING = 0.88D;
     private static final double RESTITUTION = 0.02D;
     private static final double FRICTION = 0.55D;
     private static final double MAX_LINEAR_SPEED = 1.5D;
     private static final double MAX_ANGULAR_SPEED = 20.0D; // deg/tick
     private static final double LINEAR_SLEEP_EPS = 0.002D;
     private static final double ANGULAR_SLEEP_EPS = 0.02D;
-    private static final double PENETRATION_SLOP = 0.003D;
-    private static final double POSITION_CORRECTION = 0.85D;
-    private static final double MAX_CORRECTION = 0.35D;
-    private static final int SOLVER_ITERATIONS = 12;
+    private static final double PENETRATION_SLOP = 0.01D;
+    private static final double POSITION_CORRECTION = 0.65D;
+    private static final double MAX_CORRECTION = 0.25D;
+    private static final int SOLVER_ITERATIONS = 10;
 
     private ShipPhysics() {
     }
@@ -141,7 +141,7 @@ public final class ShipPhysics {
         }
 
         // Extra positional-only cleanup passes to reduce visible sinking.
-        for (int iter = 0; iter < 4; iter++) {
+        for (int iter = 0; iter < 2; iter++) {
             boolean any = false;
             for (BlockPos rel : hull) {
                 OBB obb = blockObb(body, rel);
@@ -233,7 +233,7 @@ public final class ShipPhysics {
     private static void applyPositionalCorrectionOnly(Body body, Contact contact) {
         Vec3 r = contact.point.subtract(worldCenterOfMass(body));
         double depth = contact.depth;
-        double correctionMag = Math.max(0.0D, depth - PENETRATION_SLOP) * 0.95D;
+        double correctionMag = Math.max(0.0D, depth - PENETRATION_SLOP) * 0.70D;
         correctionMag = Math.min(correctionMag, MAX_CORRECTION);
         if (correctionMag <= 0.0D) {
             return;
@@ -249,6 +249,15 @@ public final class ShipPhysics {
         body.yaw += (float) Math.toDegrees(angular.y);
         body.roll += (float) Math.toDegrees(angular.z);
         updateAxes(body);
+
+        // Remove velocity pushing into the contact to prevent jitter.
+        r = contact.point.subtract(worldCenterOfMass(body));
+        Vec3 pointVel = pointVelocity(body, r);
+        double vn = pointVel.dot(contact.normal);
+        if (vn < 0.0D) {
+            double impulse = -vn / invMassSum;
+            applyImpulse(body, contact.normal.scale(impulse * 0.8D), r);
+        }
     }
 
     private static void applyImpulse(Body body, Vec3 impulse, Vec3 r) {
@@ -316,10 +325,14 @@ public final class ShipPhysics {
             boolean stableTilt = tiltFrom90 < 8.0F;
 
             if (stableTilt) {
-                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.35D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.35D);
-                body.angularVelocity = body.angularVelocity.scale(0.15D);
+                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.20D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.20D);
+                body.angularVelocity = body.angularVelocity.scale(0.10D);
                 body.pitch = settleAngle(body.pitch);
                 body.roll = settleAngle(body.roll);
+                if (body.linearVelocity.lengthSqr() < 0.0001D && body.angularVelocity.lengthSqr() < 0.005D) {
+                    body.linearVelocity = Vec3.ZERO;
+                    body.angularVelocity = Vec3.ZERO;
+                }
             } else {
                 // Unstable: only mild damping; do not snap upright.
                 body.linearVelocity = new Vec3(body.linearVelocity.x * 0.75D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.75D);
@@ -559,13 +572,21 @@ public final class ShipPhysics {
 
     private static Vec3 supportPoint(OBB obb, Vec3 dir) {
         // Farthest point on OBB in direction dir.
-        double sx = dir.dot(obb.axis[0]) >= 0.0D ? 1.0D : -1.0D;
-        double sy = dir.dot(obb.axis[1]) >= 0.0D ? 1.0D : -1.0D;
-        double sz = dir.dot(obb.axis[2]) >= 0.0D ? 1.0D : -1.0D;
+        // Soft sign avoids corner-jumping jitter when an axis is nearly perpendicular to dir.
+        double sx = softSign(dir.dot(obb.axis[0]));
+        double sy = softSign(dir.dot(obb.axis[1]));
+        double sz = softSign(dir.dot(obb.axis[2]));
         return obb.center
                 .add(obb.axis[0].scale(sx * obb.half[0]))
                 .add(obb.axis[1].scale(sy * obb.half[1]))
                 .add(obb.axis[2].scale(sz * obb.half[2]));
+    }
+
+    private static double softSign(double v) {
+        double scaled = v * 8.0D;
+        if (scaled > 1.0D) return 1.0D;
+        if (scaled < -1.0D) return -1.0D;
+        return scaled;
     }
 
     private static Vec3 clampMagnitude(Vec3 v, double max) {
