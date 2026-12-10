@@ -16,5 +16,6 @@
   "message.astranautics.block_entity_unsupported": "組み立て失敗：ブロックエンティティを含む構造は未対応です。",
   "message.astranautics.too_small": "組み立て失敗：アセンブラーにもう1つ以上ブロックを接続してください。",
   "message.astranautics.ship_moving": "移動中の船は分解できません。",
-  "message.astranautics.ship_not_found": "船体が見つかりません。"
+  "message.astranautics.ship_not_found": "船体が見つかりません。",
+  "message.astranautics.disassemble_failed": "分解できません：グリッドに揃え、地面の近くにしてください。"
 }

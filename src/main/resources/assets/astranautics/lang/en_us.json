@@ -16,5 +16,6 @@
   "message.astranautics.block_entity_unsupported": "Cannot assemble: connected block entities are not supported yet.",
   "message.astranautics.too_small": "Cannot assemble: connect at least one more block to the assembler.",
   "message.astranautics.ship_moving": "Cannot disassemble while the ship is moving.",
-  "message.astranautics.ship_not_found": "Ship not found."
+  "message.astranautics.ship_not_found": "Ship not found.",
+  "message.astranautics.disassemble_failed": "Cannot disassemble: align to grid and be near the ground."
 }

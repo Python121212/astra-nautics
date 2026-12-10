@@ -135,7 +135,9 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
 
         // Sneak-right-click: quick disassemble.
         if (player.isSecondaryUseActive()) {
-            this.disassemble();
+            if (!this.disassemble()) {
+                player.displayClientMessage(Component.translatable("message.astranautics.disassemble_failed"), true);
+            }
             return InteractionResult.CONSUME;
         }
 
@@ -160,29 +162,116 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
         return this.interact(player, hand);
     }
 
-    public void disassemble() {
+    public boolean disassemble() {
         if (this.level().isClientSide || this.isRemoved()) {
-            return;
+            return false;
         }
 
         if (this.structure == null || this.structure.isEmpty()) {
             this.discard();
-            return;
+            return true;
         }
 
-        BlockPos origin = BlockPos.containing(this.position());
+        // Must be aligned to block grid (rotation close to 90-degree steps).
+        float pitch = normalizeAngleDeg(this.getShipRotPitch());
+        float roll = normalizeAngleDeg(this.getShipRotRoll());
+        float yaw = normalizeAngleDeg(this.getShipRotYaw());
+
+        float pitchSnapped = Math.round(pitch / 90.0F) * 90.0F;
+        float rollSnapped = Math.round(roll / 90.0F) * 90.0F;
+        float yawSnapped = Math.round(yaw / 90.0F) * 90.0F;
+
+        if (Math.abs(pitch - pitchSnapped) > 10.0F || Math.abs(roll - rollSnapped) > 10.0F || Math.abs(yaw - yawSnapped) > 10.0F) {
+            return false;
+        }
+
+        // Only yaw rotation is supported for clean grid placement.
+        int pitchStep = Math.round(pitchSnapped / 90.0F);
+        int rollStep = Math.round(rollSnapped / 90.0F);
+        if (pitchStep != 0 || rollStep != 0) {
+            return false;
+        }
+
+        int yawStep = ((Math.round(yawSnapped / 90.0F) % 4) + 4) % 4;
+
+        double sx = Math.round(this.getX());
+        double sy = Math.round(this.getY());
+        double sz = Math.round(this.getZ());
+        if (Math.abs(this.getX() - sx) > 0.35D || Math.abs(this.getY() - sy) > 0.35D || Math.abs(this.getZ() - sz) > 0.35D) {
+            return false;
+        }
+
+        BlockPos origin = new BlockPos((int) sx, (int) sy, (int) sz);
+
+        // Must not be too far from ground/support.
+        if (!isNearGround(origin, yawStep)) {
+            return false;
+        }
+
         for (Map.Entry<BlockPos, BlockState> entry : this.structure.getBlocks().entrySet()) {
-            BlockPos worldPos = origin.offset(entry.getKey());
+            BlockPos rel = rotateRelByYaw(entry.getKey(), yawStep);
+            BlockPos worldPos = origin.offset(rel);
             BlockState existing = this.level().getBlockState(worldPos);
+            BlockState placeState = rotateStateByYaw(entry.getValue(), yawStep);
             if (existing.canBeReplaced()) {
-                this.level().setBlock(worldPos, entry.getValue(), 3);
+                this.level().setBlock(worldPos, placeState, 3);
             } else {
-                Block.dropResources(entry.getValue(), this.level(), worldPos);
+                Block.dropResources(placeState, this.level(), worldPos);
             }
         }
 
         AstraNautics.LOGGER.info("[Astra Nautics] Disassembled ship entity {} ({} blocks) at {}.", this.getId(), this.structure.size(), origin);
         this.discard();
+        return true;
+    }
+
+    private boolean isNearGround(BlockPos origin, int yawStep) {
+        int minRelY = Integer.MAX_VALUE;
+        for (BlockPos rel : this.structure.getBlocks().keySet()) {
+            minRelY = Math.min(minRelY, rotateRelByYaw(rel, yawStep).getY());
+        }
+        for (BlockPos rel : this.structure.getBlocks().keySet()) {
+            BlockPos rotated = rotateRelByYaw(rel, yawStep);
+            if (rotated.getY() != minRelY) continue;
+            BlockPos below = origin.offset(rotated).below();
+            if (!this.level().getBlockState(below).getCollisionShape(this.level(), below).isEmpty()) {
+                return true;
+            }
+            BlockPos below2 = below.below();
+            if (!this.level().getBlockState(below2).getCollisionShape(this.level(), below2).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static float normalizeAngleDeg(float angle) {
+        float a = angle % 360.0F;
+        if (a > 180.0F) a -= 360.0F;
+        if (a < -180.0F) a += 360.0F;
+        return a;
+    }
+
+    private static BlockPos rotateRelByYaw(BlockPos rel, int yawStep) {
+        int s = ((yawStep % 4) + 4) % 4;
+        return switch (s) {
+            case 0 -> rel;
+            case 1 -> new BlockPos(-rel.getZ(), rel.getY(), rel.getX());
+            case 2 -> new BlockPos(-rel.getX(), rel.getY(), -rel.getZ());
+            case 3 -> new BlockPos(rel.getZ(), rel.getY(), -rel.getX());
+            default -> rel;
+        };
+    }
+
+    private static BlockState rotateStateByYaw(BlockState state, int yawStep) {
+        int s = ((yawStep % 4) + 4) % 4;
+        return switch (s) {
+            case 0 -> state;
+            case 1 -> state.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_90);
+            case 2 -> state.rotate(net.minecraft.world.level.block.Rotation.CLOCKWISE_180);
+            case 3 -> state.rotate(net.minecraft.world.level.block.Rotation.COUNTERCLOCKWISE_90);
+            default -> state;
+        };
     }
 
     @Override
