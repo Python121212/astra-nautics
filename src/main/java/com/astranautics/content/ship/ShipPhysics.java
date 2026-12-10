@@ -30,7 +30,7 @@ public final class ShipPhysics {
     private static final double LINEAR_SLEEP_EPS = 0.002D;
     private static final double ANGULAR_SLEEP_EPS = 0.02D;
     private static final double PENETRATION_SLOP = 0.01D;
-    private static final double POSITION_CORRECTION = 0.65D;
+    private static final double POSITION_CORRECTION = 0.55D;
     private static final double MAX_CORRECTION = 0.25D;
     private static final int SOLVER_ITERATIONS = 10;
 
@@ -302,10 +302,11 @@ public final class ShipPhysics {
             boolean stableTilt = tiltFrom90 < 8.0F;
 
             if (stableTilt) {
-                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.78D, body.angularVelocity.y * 0.72D, body.angularVelocity.z * 0.78D);
+                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.60D, body.angularVelocity.y * 0.55D, body.angularVelocity.z * 0.60D);
+                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.70D, body.linearVelocity.y, body.linearVelocity.z * 0.70D);
             } else {
                 // Unstable tilt: let gravity tip it over naturally.
-                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.95D, body.angularVelocity.y * 0.92D, body.angularVelocity.z * 0.95D);
+                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.96D, body.angularVelocity.y * 0.93D, body.angularVelocity.z * 0.96D);
             }
         }
     }
@@ -318,18 +319,18 @@ public final class ShipPhysics {
             body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
         }
 
-        if (onGround && body.linearVelocity.lengthSqr() < 0.0008D && body.angularVelocity.lengthSqr() < 0.02D) {
+        if (onGround && body.linearVelocity.lengthSqr() < 0.003D && body.angularVelocity.lengthSqr() < 0.08D) {
             float tilt = Math.max(Math.abs(normalizeAngle(body.pitch)), Math.abs(normalizeAngle(body.roll)));
             float tiltFrom90 = tilt % 90.0F;
             tiltFrom90 = Math.min(tiltFrom90, 90.0F - tiltFrom90);
             boolean stableTilt = tiltFrom90 < 8.0F;
 
             if (stableTilt) {
-                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.20D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.20D);
-                body.angularVelocity = body.angularVelocity.scale(0.10D);
+                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.10D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.10D);
+                body.angularVelocity = body.angularVelocity.scale(0.05D);
                 body.pitch = settleAngle(body.pitch);
                 body.roll = settleAngle(body.roll);
-                if (body.linearVelocity.lengthSqr() < 0.0001D && body.angularVelocity.lengthSqr() < 0.005D) {
+                if (body.linearVelocity.lengthSqr() < 0.001D && body.angularVelocity.lengthSqr() < 0.05D) {
                     body.linearVelocity = Vec3.ZERO;
                     body.angularVelocity = Vec3.ZERO;
                 }

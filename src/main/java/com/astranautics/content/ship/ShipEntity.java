@@ -124,13 +124,19 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             maxZ = Math.max(maxZ, center.z + ez);
         }
 
-        this.setBoundingBox(new AABB(minX, minY, minZ, maxX, maxY, maxZ));
+        this.setBoundingBox(new AABB(minX, minY, minZ, maxX, maxY, maxZ).inflate(0.02D));
     }
 
     @Override
     public InteractionResult interact(Player player, InteractionHand hand) {
         if (this.level().isClientSide) {
             return InteractionResult.SUCCESS;
+        }
+
+        // Sneak-right-click: quick disassemble.
+        if (player.isSecondaryUseActive()) {
+            this.disassemble();
+            return InteractionResult.CONSUME;
         }
 
         if (player instanceof ServerPlayer serverPlayer) {
@@ -147,6 +153,11 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
         }
 
         return InteractionResult.CONSUME;
+    }
+
+    @Override
+    public InteractionResult interactAt(Player player, Vec3 vec, InteractionHand hand) {
+        return this.interact(player, hand);
     }
 
     public void disassemble() {
@@ -191,6 +202,10 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
         }
 
         Entity attacker = source.getEntity();
+        if (attacker instanceof Player player && player.isSecondaryUseActive()) {
+            this.disassemble();
+            return true;
+        }
         if (attacker != null) {
             Vec3 push = attacker.getLookAngle().normalize().scale(0.22D);
             if (push.lengthSqr() < 1.0E-6D) {
