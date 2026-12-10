@@ -114,7 +114,10 @@ public class PhysicsAssemblerMenu extends AbstractContainerMenu {
             return false;
         }
 
-        ship.disassemble();
+        if (!ship.disassemble()) {
+            player.displayClientMessage(Component.translatable("message.astranautics.disassemble_failed"), true);
+            return false;
+        }
         player.closeContainer();
         return true;
     }
