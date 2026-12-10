@@ -16,22 +16,23 @@ import java.util.List;
  * Model:
  * - Rigid body state: position, linear velocity, Euler rotation, angular velocity
  * - Mass properties: mass, center of mass, diagonal inertia tensor
- * - Collision: per-hull-block AABB volumes against world block collision shapes
- * - Resolution: iterative contact impulses (normal + friction) with positional correction
+ * - Collision: per-hull-block OBB volumes against world block collision shapes (SAT)
+ * - Resolution: iterative contact impulses (normal + friction) with linear+angular positional correction
  */
 public final class ShipPhysics {
     private static final double GRAVITY = 0.04D;
     private static final double LINEAR_DAMPING = 0.985D;
     private static final double ANGULAR_DAMPING = 0.90D;
     private static final double RESTITUTION = 0.02D;
-    private static final double FRICTION = 0.45D;
+    private static final double FRICTION = 0.55D;
     private static final double MAX_LINEAR_SPEED = 1.5D;
     private static final double MAX_ANGULAR_SPEED = 20.0D; // deg/tick
     private static final double LINEAR_SLEEP_EPS = 0.002D;
     private static final double ANGULAR_SLEEP_EPS = 0.02D;
-    private static final double PENETRATION_SLOP = 0.005D;
-    private static final double POSITION_CORRECTION = 0.30D;
-    private static final int SOLVER_ITERATIONS = 5;
+    private static final double PENETRATION_SLOP = 0.003D;
+    private static final double POSITION_CORRECTION = 0.85D;
+    private static final double MAX_CORRECTION = 0.35D;
+    private static final int SOLVER_ITERATIONS = 12;
 
     private ShipPhysics() {
     }
@@ -64,12 +65,22 @@ public final class ShipPhysics {
                 structure.getCenterOfMass(),
                 structure.getInvInertia()
         );
+        updateAxes(body);
 
-        integrateForces(body);
+        integrateForces(body, ship.isOnGroundShip());
         integrateVelocity(body);
+        updateAxes(body);
+
         boolean onGround = solveContacts(level, hull, body);
+        if (onGround && body.linearVelocity.y < 0.0D) {
+            body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
+        }
         applyDamping(body, onGround);
         settle(body, onGround);
+        if (onGround && body.linearVelocity.y < 0.0D) {
+            body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
+        }
+        updateAxes(body);
 
         ship.setOnGroundShip(onGround);
         ship.setDeltaMovement(body.linearVelocity);
@@ -80,9 +91,13 @@ public final class ShipPhysics {
         ship.setAngularVelocity(body.angularVelocity);
     }
 
-    private static void integrateForces(Body body) {
-        // Gravity (world-space force).
-        body.linearVelocity = body.linearVelocity.add(0.0D, -GRAVITY, 0.0D);
+    private static void integrateForces(Body body, boolean wasOnGround) {
+        if (wasOnGround && Math.abs(body.linearVelocity.y) < 0.02D) {
+            // Keep slight downward pressure for stability without accumulating sinking.
+            body.linearVelocity = new Vec3(body.linearVelocity.x, Math.min(body.linearVelocity.y, 0.0D) - GRAVITY * 0.25D, body.linearVelocity.z);
+        } else {
+            body.linearVelocity = body.linearVelocity.add(0.0D, -GRAVITY, 0.0D);
+        }
     }
 
     private static void integrateVelocity(Body body) {
@@ -102,18 +117,19 @@ public final class ShipPhysics {
             boolean anyContact = false;
 
             for (BlockPos rel : hull) {
-                AABB shipBlockBox = toWorldAabb(body, rel);
-                Contact contact = findDeepestContact(level, shipBlockBox);
-                if (contact == null) {
+                OBB obb = blockObb(body, rel);
+                List<Contact> contacts = findContacts(level, obb);
+                if (contacts.isEmpty()) {
                     continue;
                 }
 
-                anyContact = true;
-                if (contact.normal.y > 0.5D) {
-                    onGround = true;
+                for (Contact contact : contacts) {
+                    anyContact = true;
+                    if (contact.normal.y > 0.5D) {
+                        onGround = true;
+                    }
+                    applyContact(body, contact);
                 }
-
-                applyContact(body, rel, contact);
             }
 
             if (!anyContact) {
@@ -121,36 +137,63 @@ public final class ShipPhysics {
             }
         }
 
+        // Extra positional-only cleanup passes to reduce visible sinking.
+        for (int iter = 0; iter < 4; iter++) {
+            boolean any = false;
+            for (BlockPos rel : hull) {
+                OBB obb = blockObb(body, rel);
+                List<Contact> contacts = findContacts(level, obb);
+                for (Contact contact : contacts) {
+                    any = true;
+                    if (contact.normal.y > 0.5D) {
+                        onGround = true;
+                    }
+                    applyPositionalCorrectionOnly(body, contact);
+                }
+            }
+            if (!any) break;
+        }
+
         return onGround;
     }
 
-    private static void applyContact(Body body, BlockPos rel, Contact contact) {
-        // Positional correction (prevents sinking/jitter).
-        double correction = Math.max(0.0D, contact.depth - PENETRATION_SLOP) * POSITION_CORRECTION;
-        if (correction > 0.0D) {
-            body.position = body.position.add(contact.normal.scale(correction));
-        }
+    private static void applyContact(Body body, Contact contact) {
+        Vec3 r = contact.point.subtract(worldCenterOfMass(body));
 
-        Vec3 r = toWorldCenter(body, rel).subtract(worldCenterOfMass(body));
+        applyPositionalCorrection(body, r, contact.normal, contact.depth);
+
+        // Recompute r after correction (body moved/rotated).
+        r = contact.point.subtract(worldCenterOfMass(body));
+
         Vec3 pointVelocity = pointVelocity(body, r);
         double normalSpeed = pointVelocity.dot(contact.normal);
 
         // Only resolve when moving into the contact.
         if (normalSpeed < 0.0D) {
-            double normalImpulseScalar = -(1.0D + RESTITUTION) * normalSpeed;
-            normalImpulseScalar /= effectiveMass(body, r, contact.normal);
+            double invMassSum = effectiveMass(body, r, contact.normal);
+            if (invMassSum <= 1.0E-9D) {
+                return;
+            }
+
+            double normalImpulseScalar = -(1.0D + RESTITUTION) * normalSpeed / invMassSum;
+            normalImpulseScalar = clamp(normalImpulseScalar, 0.0D, 4.0D);
             Vec3 normalImpulse = contact.normal.scale(normalImpulseScalar);
             applyImpulse(body, normalImpulse, r);
 
             // Recompute after normal impulse for friction.
             pointVelocity = pointVelocity(body, r);
-            normalSpeed = pointVelocity.dot(contact.normal);
-
-            Vec3 tangent = pointVelocity.subtract(contact.normal.scale(normalSpeed));
+            double tangentVelX = pointVelocity.x - contact.normal.x * pointVelocity.dot(contact.normal);
+            double tangentVelY = pointVelocity.y - contact.normal.y * pointVelocity.dot(contact.normal);
+            double tangentVelZ = pointVelocity.z - contact.normal.z * pointVelocity.dot(contact.normal);
+            Vec3 tangent = new Vec3(tangentVelX, tangentVelY, tangentVelZ);
             double tangentSpeed = tangent.length();
             if (tangentSpeed > 1.0E-5D) {
                 Vec3 tangentDir = tangent.scale(1.0D / tangentSpeed);
-                double frictionScalar = -tangentSpeed / effectiveMass(body, r, tangentDir);
+                double tangentInvMass = effectiveMass(body, r, tangentDir);
+                if (tangentInvMass <= 1.0E-9D) {
+                    return;
+                }
+                double frictionScalar = -tangentSpeed / tangentInvMass;
 
                 // Coulomb clamp.
                 double maxFriction = Math.abs(normalImpulseScalar) * FRICTION;
@@ -162,8 +205,52 @@ public final class ShipPhysics {
         }
     }
 
+    private static void applyPositionalCorrection(Body body, Vec3 r, Vec3 normal, double depth) {
+        double correctionMag = Math.max(0.0D, depth - PENETRATION_SLOP) * POSITION_CORRECTION;
+        correctionMag = Math.min(correctionMag, MAX_CORRECTION);
+        if (correctionMag <= 0.0D) {
+            return;
+        }
+
+        double invMassSum = effectiveMass(body, r, normal);
+        if (invMassSum <= 1.0E-9D) {
+            return;
+        }
+
+        double lambda = correctionMag / invMassSum;
+        body.position = body.position.add(normal.scale(body.invMass * lambda));
+
+        Vec3 angular = mulComponents(r.cross(normal.scale(lambda)), body.invInertia);
+        body.pitch += (float) Math.toDegrees(angular.x);
+        body.yaw += (float) Math.toDegrees(angular.y);
+        body.roll += (float) Math.toDegrees(angular.z);
+        updateAxes(body);
+    }
+
+    private static void applyPositionalCorrectionOnly(Body body, Contact contact) {
+        Vec3 r = contact.point.subtract(worldCenterOfMass(body));
+        double depth = contact.depth;
+        double correctionMag = Math.max(0.0D, depth - PENETRATION_SLOP) * 0.95D;
+        correctionMag = Math.min(correctionMag, MAX_CORRECTION);
+        if (correctionMag <= 0.0D) {
+            return;
+        }
+        double invMassSum = effectiveMass(body, r, contact.normal);
+        if (invMassSum <= 1.0E-9D) {
+            return;
+        }
+        double lambda = correctionMag / invMassSum;
+        body.position = body.position.add(contact.normal.scale(body.invMass * lambda));
+        Vec3 angular = mulComponents(r.cross(contact.normal.scale(lambda)), body.invInertia);
+        body.pitch += (float) Math.toDegrees(angular.x);
+        body.yaw += (float) Math.toDegrees(angular.y);
+        body.roll += (float) Math.toDegrees(angular.z);
+        updateAxes(body);
+    }
+
     private static void applyImpulse(Body body, Vec3 impulse, Vec3 r) {
         body.linearVelocity = body.linearVelocity.add(impulse.scale(body.invMass));
+        body.linearVelocity = clampMagnitude(body.linearVelocity, MAX_LINEAR_SPEED);
 
         Vec3 angularImpulse = r.cross(impulse);
         Vec3 angularDeltaDeg = new Vec3(
@@ -172,6 +259,7 @@ public final class ShipPhysics {
                 Math.toDegrees(angularImpulse.z * body.invInertia.z)
         );
         body.angularVelocity = body.angularVelocity.add(angularDeltaDeg);
+        body.angularVelocity = clampMagnitude(body.angularVelocity, MAX_ANGULAR_SPEED);
     }
 
     private static double effectiveMass(Body body, Vec3 r, Vec3 direction) {
@@ -194,8 +282,8 @@ public final class ShipPhysics {
         body.angularVelocity = body.angularVelocity.scale(ANGULAR_DAMPING);
 
         if (onGround) {
-            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.90D, body.linearVelocity.y, body.linearVelocity.z * 0.90D);
-            body.angularVelocity = new Vec3(body.angularVelocity.x * 0.85D, body.angularVelocity.y * 0.80D, body.angularVelocity.z * 0.85D);
+            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.88D, body.linearVelocity.y, body.linearVelocity.z * 0.88D);
+            body.angularVelocity = new Vec3(body.angularVelocity.x * 0.80D, body.angularVelocity.y * 0.75D, body.angularVelocity.z * 0.80D);
         }
     }
 
@@ -203,78 +291,151 @@ public final class ShipPhysics {
         body.linearVelocity = zeroSmall(body.linearVelocity, LINEAR_SLEEP_EPS);
         body.angularVelocity = zeroSmall(body.angularVelocity, ANGULAR_SLEEP_EPS);
 
-        if (onGround && body.linearVelocity.lengthSqr() < 0.0004D && body.angularVelocity.lengthSqr() < 0.01D) {
-            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.4D, body.linearVelocity.y, body.linearVelocity.z * 0.4D);
-            body.angularVelocity = body.angularVelocity.scale(0.2D);
+        if (onGround && Math.abs(body.linearVelocity.y) < 0.01D) {
+            body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
+        }
+
+        if (onGround && body.linearVelocity.lengthSqr() < 0.0008D && body.angularVelocity.lengthSqr() < 0.02D) {
+            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.35D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.35D);
+            body.angularVelocity = body.angularVelocity.scale(0.15D);
             body.pitch = settleAngle(body.pitch);
             body.roll = settleAngle(body.roll);
         }
     }
 
-    private static Contact findDeepestContact(Level level, AABB shipBlockBox) {
+    private static List<Contact> findContacts(Level level, OBB obb) {
+        AABB broad = obb.bounds().inflate(0.05D);
         if (!level.hasChunksAt(
-                BlockPos.containing(shipBlockBox.minX, shipBlockBox.minY, shipBlockBox.minZ),
-                BlockPos.containing(shipBlockBox.maxX, shipBlockBox.maxY, shipBlockBox.maxZ))) {
-            return new Contact(new Vec3(0.0D, 1.0D, 0.0D), 0.05D);
+                BlockPos.containing(broad.minX, broad.minY, broad.minZ),
+                BlockPos.containing(broad.maxX, broad.maxY, broad.maxZ))) {
+            List<Contact> fallback = new ArrayList<>(1);
+            fallback.add(new Contact(new Vec3(0.0D, 1.0D, 0.0D), 0.05D, obb.center));
+            return fallback;
         }
 
-        AABB query = shipBlockBox.deflate(1.0E-5);
+        AABB query = broad.deflate(1.0E-5D);
         Iterable<VoxelShape> collisions = level.getBlockCollisions(null, query);
 
-        Contact best = null;
+        List<Contact> contacts = new ArrayList<>();
         for (VoxelShape shape : collisions) {
             if (shape.isEmpty()) continue;
             for (AABB worldBox : shape.toAabbs()) {
-                if (!worldBox.intersects(shipBlockBox)) continue;
-                Contact contact = contactBetween(shipBlockBox, worldBox);
-                if (contact == null) continue;
-                if (best == null || contact.depth > best.depth) {
-                    best = contact;
+                if (!worldBox.inflate(1.0E-6D).intersects(broad)) continue;
+                Contact contact = satContact(obb, worldBox);
+                if (contact != null) {
+                    contacts.add(contact);
                 }
             }
         }
-        return best;
+        return contacts;
     }
 
-    private static Contact contactBetween(AABB moving, AABB solid) {
-        double overlapXPos = solid.maxX - moving.minX;
-        double overlapXNeg = moving.maxX - solid.minX;
-        double overlapYPos = solid.maxY - moving.minY;
-        double overlapYNeg = moving.maxY - solid.minY;
-        double overlapZPos = solid.maxZ - moving.minZ;
-        double overlapZNeg = moving.maxZ - solid.minZ;
+    private static Contact satContact(OBB obb, AABB box) {
+        Vec3 bCenter = box.getCenter();
+        Vec3 bHalf = new Vec3(box.getXsize() * 0.5D, box.getYsize() * 0.5D, box.getZsize() * 0.5D);
+        Vec3 d = obb.center.subtract(bCenter);
 
-        if (overlapXPos <= 0.0D || overlapXNeg <= 0.0D || overlapYPos <= 0.0D || overlapYNeg <= 0.0D || overlapZPos <= 0.0D || overlapZNeg <= 0.0D) {
+        double minOverlap = Double.MAX_VALUE;
+        Vec3 bestAxis = null;
+        double bestObbExtent = 0.0D;
+
+        // OBB axes
+        for (int i = 0; i < 3; i++) {
+            Vec3 axis = obb.axis[i];
+            AxisProjection proj = projectionOnAxis(axis, d, obb, bHalf);
+            if (proj.overlap < 0.0D) return null;
+            if (proj.overlap < minOverlap) {
+                minOverlap = proj.overlap;
+                bestAxis = orient(axis, d);
+                bestObbExtent = proj.obbExtent;
+            }
+        }
+
+        // World axes
+        Vec3[] wAxes = {new Vec3(1.0D, 0.0D, 0.0D), new Vec3(0.0D, 1.0D, 0.0D), new Vec3(0.0D, 0.0D, 1.0D)};
+        for (int i = 0; i < 3; i++) {
+            Vec3 axis = wAxes[i];
+            AxisProjection proj = projectionOnAxis(axis, d, obb, bHalf);
+            if (proj.overlap < 0.0D) return null;
+            // Small bias to prefer world-face contacts for stability.
+            double biased = proj.overlap - 1.0E-4D;
+            if (biased < minOverlap) {
+                minOverlap = proj.overlap;
+                bestAxis = orient(axis, d);
+                bestObbExtent = proj.obbExtent;
+            }
+        }
+
+        // Cross axes (edge-edge)
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                Vec3 axis = obb.axis[i].cross(wAxes[j]);
+                double lenSqr = axis.lengthSqr();
+                if (lenSqr < 1.0E-6D) {
+                    continue;
+                }
+                axis = axis.scale(1.0D / Math.sqrt(lenSqr));
+                AxisProjection proj = projectionOnAxis(axis, d, obb, bHalf);
+                if (proj.overlap < 0.0D) return null;
+                // Bias against edge-edge contacts.
+                double biased = proj.overlap + 0.002D;
+                if (biased < minOverlap) {
+                    minOverlap = proj.overlap;
+                    bestAxis = orient(axis, d);
+                    bestObbExtent = proj.obbExtent;
+                }
+            }
+        }
+
+        if (bestAxis == null) {
             return null;
         }
 
-        double minX = Math.min(overlapXPos, overlapXNeg);
-        double minY = Math.min(overlapYPos, overlapYNeg);
-        double minZ = Math.min(overlapZPos, overlapZNeg);
+        // Stable contact point: block center projected to the middle of penetration.
+        Vec3 contactPoint = obb.center.add(bestAxis.scale(-bestObbExtent + minOverlap * 0.5D));
 
-        if (minY <= minX && minY <= minZ) {
-            return new Contact(new Vec3(0.0D, overlapYPos < overlapYNeg ? 1.0D : -1.0D, 0.0D), minY);
-        }
-        if (minX <= minZ) {
-            return new Contact(new Vec3(overlapXPos < overlapXNeg ? 1.0D : -1.0D, 0.0D, 0.0D), minX);
-        }
-        return new Contact(new Vec3(0.0D, 0.0D, overlapZPos < overlapZNeg ? 1.0D : -1.0D), minZ);
+        // Clamp contact point laterally to the world box to avoid extreme lever arms.
+        contactPoint = new Vec3(
+                clamp(contactPoint.x, box.minX - 0.01D, box.maxX + 0.01D),
+                clamp(contactPoint.y, box.minY - 0.01D, box.maxY + 0.01D),
+                clamp(contactPoint.z, box.minZ - 0.01D, box.maxZ + 0.01D)
+        );
+
+        return new Contact(bestAxis, minOverlap, contactPoint);
     }
 
-    private static AABB toWorldAabb(Body body, BlockPos rel) {
+    private static AxisProjection projectionOnAxis(Vec3 axis, Vec3 d, OBB obb, Vec3 bHalf) {
+        double dist = Math.abs(d.dot(axis));
+        double obbExtent = obb.half[0] * Math.abs(obb.axis[0].dot(axis))
+                + obb.half[1] * Math.abs(obb.axis[1].dot(axis))
+                + obb.half[2] * Math.abs(obb.axis[2].dot(axis));
+        double boxExtent = bHalf.x * Math.abs(axis.x) + bHalf.y * Math.abs(axis.y) + bHalf.z * Math.abs(axis.z);
+        return new AxisProjection((obbExtent + boxExtent) - dist, obbExtent);
+    }
+
+    private static Vec3 orient(Vec3 axis, Vec3 d) {
+        return d.dot(axis) < 0.0D ? axis.scale(-1.0D) : axis;
+    }
+
+    private static OBB blockObb(Body body, BlockPos rel) {
         Vec3 center = toWorldCenter(body, rel);
-        return new AABB(center.x - 0.5D, center.y - 0.5D, center.z - 0.5D,
-                center.x + 0.5D, center.y + 0.5D, center.z + 0.5D);
+        return new OBB(center, new Vec3[]{body.axisX, body.axisY, body.axisZ}, new double[]{0.5D, 0.5D, 0.5D});
     }
 
     private static Vec3 toWorldCenter(Body body, BlockPos rel) {
         Vec3 local = new Vec3(rel.getX() + 0.5D, rel.getY() + 0.5D, rel.getZ() + 0.5D).subtract(body.localCenterOfMass);
-        Vec3 rotated = rotateLocal(local, body.pitch, body.yaw, body.roll);
+        Vec3 rotated = body.axisX.scale(local.x).add(body.axisY.scale(local.y)).add(body.axisZ.scale(local.z));
         return worldCenterOfMass(body).add(rotated);
     }
 
     private static Vec3 worldCenterOfMass(Body body) {
         return body.position.add(body.localCenterOfMass);
+    }
+
+    private static void updateAxes(Body body) {
+        body.axisX = rotateLocal(new Vec3(1.0D, 0.0D, 0.0D), body.pitch, body.yaw, body.roll);
+        body.axisY = rotateLocal(new Vec3(0.0D, 1.0D, 0.0D), body.pitch, body.yaw, body.roll);
+        body.axisZ = rotateLocal(new Vec3(0.0D, 0.0D, 1.0D), body.pitch, body.yaw, body.roll);
     }
 
     private static Vec3 rotateLocal(Vec3 v, float pitchDeg, float yawDeg, float rollDeg) {
@@ -340,11 +501,10 @@ public final class ShipPhysics {
         float normalized = normalizeAngle(angle);
         float target = Math.round(normalized / 90.0F) * 90.0F;
         float diff = target - normalized;
-        if (Math.abs(diff) < 0.2F) {
-            return angle - normalized + target;
+        if (Math.abs(diff) < 2.0F) {
+            return angle + diff * 0.15F;
         }
-        float step = Math.copySign(Math.min(2.0F, Math.abs(diff)), diff);
-        return angle + step;
+        return angle;
     }
 
     private static Vec3 mulComponents(Vec3 a, Vec3 b) {
@@ -362,6 +522,9 @@ public final class ShipPhysics {
         private final double invMass;
         private final Vec3 localCenterOfMass;
         private final Vec3 invInertia;
+        private Vec3 axisX = new Vec3(1.0D, 0.0D, 0.0D);
+        private Vec3 axisY = new Vec3(0.0D, 1.0D, 0.0D);
+        private Vec3 axisZ = new Vec3(0.0D, 0.0D, 1.0D);
 
         private Body(Vec3 position, Vec3 linearVelocity, float pitch, float yaw, float roll, Vec3 angularVelocity,
                      double mass, double invMass, Vec3 localCenterOfMass, Vec3 invInertia) {
@@ -378,6 +541,28 @@ public final class ShipPhysics {
         }
     }
 
-    private record Contact(Vec3 normal, double depth) {
+    private static final class OBB {
+        private final Vec3 center;
+        private final Vec3[] axis;
+        private final double[] half;
+
+        private OBB(Vec3 center, Vec3[] axis, double[] half) {
+            this.center = center;
+            this.axis = axis;
+            this.half = half;
+        }
+
+        private AABB bounds() {
+            double ex = half[0] * Math.abs(axis[0].x) + half[1] * Math.abs(axis[1].x) + half[2] * Math.abs(axis[2].x);
+            double ey = half[0] * Math.abs(axis[0].y) + half[1] * Math.abs(axis[1].y) + half[2] * Math.abs(axis[2].y);
+            double ez = half[0] * Math.abs(axis[0].z) + half[1] * Math.abs(axis[1].z) + half[2] * Math.abs(axis[2].z);
+            return new AABB(center.x - ex, center.y - ey, center.z - ez, center.x + ex, center.y + ey, center.z + ez);
+        }
+    }
+
+    private record Contact(Vec3 normal, double depth, Vec3 point) {
+    }
+
+    private record AxisProjection(double overlap, double obbExtent) {
     }
 }
