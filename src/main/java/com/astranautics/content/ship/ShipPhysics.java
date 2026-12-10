@@ -20,7 +20,7 @@ import java.util.List;
  * - Resolution: iterative contact impulses (normal + friction) with linear+angular positional correction
  */
 public final class ShipPhysics {
-    private static final double GRAVITY = 0.04D;
+    private static final double GRAVITY = 0.08D;
     private static final double LINEAR_DAMPING = 0.985D;
     private static final double ANGULAR_DAMPING = 0.90D;
     private static final double RESTITUTION = 0.02D;
@@ -67,14 +67,21 @@ public final class ShipPhysics {
         );
         updateAxes(body);
 
-        integrateForces(body, ship.isOnGroundShip());
-        integrateVelocity(body);
-        updateAxes(body);
+        // Apply gravity once per tick (full strength), then substep integration/collision.
+        integrateForces(body);
 
-        boolean onGround = solveContacts(level, hull, body);
-        if (onGround && body.linearVelocity.y < 0.0D) {
-            body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
+        boolean onGround = false;
+        final int subSteps = 2;
+        for (int step = 0; step < subSteps; step++) {
+            integrateVelocity(body, 1.0D / subSteps);
+            updateAxes(body);
+
+            onGround = solveContacts(level, hull, body) || onGround;
+            if (onGround && body.linearVelocity.y < 0.0D) {
+                body.linearVelocity = new Vec3(body.linearVelocity.x, 0.0D, body.linearVelocity.z);
+            }
         }
+
         applyDamping(body, onGround);
         settle(body, onGround);
         if (onGround && body.linearVelocity.y < 0.0D) {
@@ -91,23 +98,19 @@ public final class ShipPhysics {
         ship.setAngularVelocity(body.angularVelocity);
     }
 
-    private static void integrateForces(Body body, boolean wasOnGround) {
-        if (wasOnGround && Math.abs(body.linearVelocity.y) < 0.02D) {
-            // Keep slight downward pressure for stability without accumulating sinking.
-            body.linearVelocity = new Vec3(body.linearVelocity.x, Math.min(body.linearVelocity.y, 0.0D) - GRAVITY * 0.25D, body.linearVelocity.z);
-        } else {
-            body.linearVelocity = body.linearVelocity.add(0.0D, -GRAVITY, 0.0D);
-        }
+    private static void integrateForces(Body body) {
+        // Full gravity for realistic falling/tipping. Solver + post-contact clamping prevent sinking.
+        body.linearVelocity = body.linearVelocity.add(0.0D, -GRAVITY, 0.0D);
     }
 
-    private static void integrateVelocity(Body body) {
+    private static void integrateVelocity(Body body, double dt) {
         body.linearVelocity = clampMagnitude(body.linearVelocity, MAX_LINEAR_SPEED);
         body.angularVelocity = clampMagnitude(body.angularVelocity, MAX_ANGULAR_SPEED);
 
-        body.position = body.position.add(body.linearVelocity);
-        body.pitch += (float) body.angularVelocity.x;
-        body.yaw += (float) body.angularVelocity.y;
-        body.roll += (float) body.angularVelocity.z;
+        body.position = body.position.add(body.linearVelocity.scale(dt));
+        body.pitch += (float) (body.angularVelocity.x * dt);
+        body.yaw += (float) (body.angularVelocity.y * dt);
+        body.roll += (float) (body.angularVelocity.z * dt);
     }
 
     private static boolean solveContacts(Level level, List<BlockPos> hull, Body body) {
@@ -282,8 +285,19 @@ public final class ShipPhysics {
         body.angularVelocity = body.angularVelocity.scale(ANGULAR_DAMPING);
 
         if (onGround) {
-            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.88D, body.linearVelocity.y, body.linearVelocity.z * 0.88D);
-            body.angularVelocity = new Vec3(body.angularVelocity.x * 0.80D, body.angularVelocity.y * 0.75D, body.angularVelocity.z * 0.80D);
+            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.85D, body.linearVelocity.y, body.linearVelocity.z * 0.85D);
+
+            float tilt = Math.max(Math.abs(normalizeAngle(body.pitch)), Math.abs(normalizeAngle(body.roll)));
+            float tiltFrom90 = tilt % 90.0F;
+            tiltFrom90 = Math.min(tiltFrom90, 90.0F - tiltFrom90);
+            boolean stableTilt = tiltFrom90 < 8.0F;
+
+            if (stableTilt) {
+                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.78D, body.angularVelocity.y * 0.72D, body.angularVelocity.z * 0.78D);
+            } else {
+                // Unstable tilt: let gravity tip it over naturally.
+                body.angularVelocity = new Vec3(body.angularVelocity.x * 0.95D, body.angularVelocity.y * 0.92D, body.angularVelocity.z * 0.95D);
+            }
         }
     }
 
@@ -296,10 +310,21 @@ public final class ShipPhysics {
         }
 
         if (onGround && body.linearVelocity.lengthSqr() < 0.0008D && body.angularVelocity.lengthSqr() < 0.02D) {
-            body.linearVelocity = new Vec3(body.linearVelocity.x * 0.35D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.35D);
-            body.angularVelocity = body.angularVelocity.scale(0.15D);
-            body.pitch = settleAngle(body.pitch);
-            body.roll = settleAngle(body.roll);
+            float tilt = Math.max(Math.abs(normalizeAngle(body.pitch)), Math.abs(normalizeAngle(body.roll)));
+            float tiltFrom90 = tilt % 90.0F;
+            tiltFrom90 = Math.min(tiltFrom90, 90.0F - tiltFrom90);
+            boolean stableTilt = tiltFrom90 < 8.0F;
+
+            if (stableTilt) {
+                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.35D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.35D);
+                body.angularVelocity = body.angularVelocity.scale(0.15D);
+                body.pitch = settleAngle(body.pitch);
+                body.roll = settleAngle(body.roll);
+            } else {
+                // Unstable: only mild damping; do not snap upright.
+                body.linearVelocity = new Vec3(body.linearVelocity.x * 0.75D, Math.min(0.0D, body.linearVelocity.y), body.linearVelocity.z * 0.75D);
+                body.angularVelocity = body.angularVelocity.scale(0.85D);
+            }
         }
     }
 
@@ -346,7 +371,7 @@ public final class ShipPhysics {
             if (proj.overlap < 0.0D) return null;
             if (proj.overlap < minOverlap) {
                 minOverlap = proj.overlap;
-                bestAxis = orient(axis, d);
+                bestAxis = proj.normal;
                 bestObbExtent = proj.obbExtent;
             }
         }
@@ -357,11 +382,46 @@ public final class ShipPhysics {
             Vec3 axis = wAxes[i];
             AxisProjection proj = projectionOnAxis(axis, d, obb, bHalf);
             if (proj.overlap < 0.0D) return null;
+
+            double overlap = proj.overlap;
+            Vec3 normal = proj.normal;
+
+            // Prevent sinking through floors/ceilings: prefer the stable separation direction.
+            if (i == 1) {
+                double signedDist = d.y;
+                double pushUpOverlap = (proj.obbExtent + bHalf.y) - signedDist;
+                double pushDownOverlap = (proj.obbExtent + bHalf.y) + signedDist;
+                // Strong floor bias: only treat as ceiling when clearly below the block.
+                if (signedDist > -(bHalf.y + Math.min(1.0D, proj.obbExtent))) {
+                    normal = new Vec3(0.0D, 1.0D, 0.0D);
+                    overlap = pushUpOverlap;
+                } else {
+                    normal = new Vec3(0.0D, -1.0D, 0.0D);
+                    overlap = pushDownOverlap;
+                }
+            } else {
+                // For X/Z world faces, if the minimum-overlap direction would push very deep,
+                // prefer the side the ship center is on.
+                double signedDist = (i == 0) ? d.x : d.z;
+                double extent = (i == 0) ? (proj.obbExtent + bHalf.x) : (proj.obbExtent + bHalf.z);
+                double pushPosOverlap = extent - signedDist;
+                double pushNegOverlap = extent + signedDist;
+                if (signedDist >= -0.2D && signedDist <= 0.2D) {
+                    // near center: keep SAT minimum direction (proj.normal already set)
+                } else if (signedDist > 0.2D) {
+                    normal = (i == 0) ? new Vec3(1.0D, 0.0D, 0.0D) : new Vec3(0.0D, 0.0D, 1.0D);
+                    overlap = pushPosOverlap;
+                } else {
+                    normal = (i == 0) ? new Vec3(-1.0D, 0.0D, 0.0D) : new Vec3(0.0D, 0.0D, -1.0D);
+                    overlap = pushNegOverlap;
+                }
+            }
+
             // Small bias to prefer world-face contacts for stability.
-            double biased = proj.overlap - 1.0E-4D;
+            double biased = overlap - 1.0E-4D;
             if (biased < minOverlap) {
-                minOverlap = proj.overlap;
-                bestAxis = orient(axis, d);
+                minOverlap = overlap;
+                bestAxis = normal;
                 bestObbExtent = proj.obbExtent;
             }
         }
@@ -381,7 +441,7 @@ public final class ShipPhysics {
                 double biased = proj.overlap + 0.002D;
                 if (biased < minOverlap) {
                     minOverlap = proj.overlap;
-                    bestAxis = orient(axis, d);
+                    bestAxis = proj.normal;
                     bestObbExtent = proj.obbExtent;
                 }
             }
@@ -391,30 +451,38 @@ public final class ShipPhysics {
             return null;
         }
 
-        // Stable contact point: block center projected to the middle of penetration.
-        Vec3 contactPoint = obb.center.add(bestAxis.scale(-bestObbExtent + minOverlap * 0.5D));
+        // Contact point: for stable face-face contacts use center projection; for tilted/edge
+        // contacts use the deepest OBB support point so torque/tipping is physically meaningful.
+        Vec3 contactPoint;
+        if (isAxisAligned(bestAxis) && isFaceAligned(obb, bestAxis)) {
+            contactPoint = obb.center.add(bestAxis.scale(-bestObbExtent + minOverlap * 0.5D));
+        } else {
+            contactPoint = supportPoint(obb, bestAxis.scale(-1.0D));
+            // Pull slightly toward the penetration midpoint for stability.
+            Vec3 mid = obb.center.add(bestAxis.scale(-bestObbExtent + minOverlap * 0.5D));
+            contactPoint = contactPoint.add(mid.subtract(contactPoint).scale(0.35D));
+        }
 
-        // Clamp contact point laterally to the world box to avoid extreme lever arms.
+        // Clamp contact point to the world box to avoid extreme lever arms.
         contactPoint = new Vec3(
-                clamp(contactPoint.x, box.minX - 0.01D, box.maxX + 0.01D),
-                clamp(contactPoint.y, box.minY - 0.01D, box.maxY + 0.01D),
-                clamp(contactPoint.z, box.minZ - 0.01D, box.maxZ + 0.01D)
+                clamp(contactPoint.x, box.minX - 0.02D, box.maxX + 0.02D),
+                clamp(contactPoint.y, box.minY - 0.02D, box.maxY + 0.02D),
+                clamp(contactPoint.z, box.minZ - 0.02D, box.maxZ + 0.02D)
         );
 
         return new Contact(bestAxis, minOverlap, contactPoint);
     }
 
     private static AxisProjection projectionOnAxis(Vec3 axis, Vec3 d, OBB obb, Vec3 bHalf) {
-        double dist = Math.abs(d.dot(axis));
+        double signedDist = d.dot(axis);
+        double dist = Math.abs(signedDist);
         double obbExtent = obb.half[0] * Math.abs(obb.axis[0].dot(axis))
                 + obb.half[1] * Math.abs(obb.axis[1].dot(axis))
                 + obb.half[2] * Math.abs(obb.axis[2].dot(axis));
         double boxExtent = bHalf.x * Math.abs(axis.x) + bHalf.y * Math.abs(axis.y) + bHalf.z * Math.abs(axis.z);
-        return new AxisProjection((obbExtent + boxExtent) - dist, obbExtent);
-    }
-
-    private static Vec3 orient(Vec3 axis, Vec3 d) {
-        return d.dot(axis) < 0.0D ? axis.scale(-1.0D) : axis;
+        double overlap = (obbExtent + boxExtent) - dist;
+        Vec3 normal = signedDist < 0.0D ? axis.scale(-1.0D) : axis;
+        return new AxisProjection(overlap, obbExtent, normal);
     }
 
     private static OBB blockObb(Body body, BlockPos rel) {
@@ -468,6 +536,36 @@ public final class ShipPhysics {
         double y3 = x2 * sinR + y2 * cosR;
 
         return new Vec3(x3, y3, z2);
+    }
+
+    private static boolean isAxisAligned(Vec3 n) {
+        double ax = Math.abs(n.x);
+        double ay = Math.abs(n.y);
+        double az = Math.abs(n.z);
+        return (ax > 0.98D && ay < 0.15D && az < 0.15D)
+                || (ay > 0.98D && ax < 0.15D && az < 0.15D)
+                || (az > 0.98D && ax < 0.15D && ay < 0.15D);
+    }
+
+    private static boolean isFaceAligned(OBB obb, Vec3 normal) {
+        for (int i = 0; i < 3; i++) {
+            double dot = Math.abs(obb.axis[i].dot(normal));
+            if (dot > 0.98D) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Vec3 supportPoint(OBB obb, Vec3 dir) {
+        // Farthest point on OBB in direction dir.
+        double sx = dir.dot(obb.axis[0]) >= 0.0D ? 1.0D : -1.0D;
+        double sy = dir.dot(obb.axis[1]) >= 0.0D ? 1.0D : -1.0D;
+        double sz = dir.dot(obb.axis[2]) >= 0.0D ? 1.0D : -1.0D;
+        return obb.center
+                .add(obb.axis[0].scale(sx * obb.half[0]))
+                .add(obb.axis[1].scale(sy * obb.half[1]))
+                .add(obb.axis[2].scale(sz * obb.half[2]));
     }
 
     private static Vec3 clampMagnitude(Vec3 v, double max) {
@@ -563,6 +661,6 @@ public final class ShipPhysics {
     private record Contact(Vec3 normal, double depth, Vec3 point) {
     }
 
-    private record AxisProjection(double overlap, double obbExtent) {
+    private record AxisProjection(double overlap, double obbExtent, Vec3 normal) {
     }
 }
