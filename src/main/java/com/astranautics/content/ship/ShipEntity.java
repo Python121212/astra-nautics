@@ -91,27 +91,40 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             return;
         }
 
-        int minX = Integer.MAX_VALUE;
-        int minY = Integer.MAX_VALUE;
-        int minZ = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE;
-        int maxY = Integer.MIN_VALUE;
-        int maxZ = Integer.MIN_VALUE;
+        Vec3 origin = this.position();
+        Vec3 com = this.structure.getCenterOfMass();
+        float pitch = this.getShipRotPitch();
+        float yaw = this.getShipRotYaw();
+        float roll = this.getShipRotRoll();
+        Vec3 axisX = rotateLocalStatic(new Vec3(1.0D, 0.0D, 0.0D), pitch, yaw, roll);
+        Vec3 axisY = rotateLocalStatic(new Vec3(0.0D, 1.0D, 0.0D), pitch, yaw, roll);
+        Vec3 axisZ = rotateLocalStatic(new Vec3(0.0D, 0.0D, 1.0D), pitch, yaw, roll);
+
+        double ex = 0.5D * (Math.abs(axisX.x) + Math.abs(axisY.x) + Math.abs(axisZ.x));
+        double ey = 0.5D * (Math.abs(axisX.y) + Math.abs(axisY.y) + Math.abs(axisZ.y));
+        double ez = 0.5D * (Math.abs(axisX.z) + Math.abs(axisY.z) + Math.abs(axisZ.z));
+
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
 
         for (BlockPos pos : this.structure.getBlocks().keySet()) {
-            if (pos.getX() < minX) minX = pos.getX();
-            if (pos.getY() < minY) minY = pos.getY();
-            if (pos.getZ() < minZ) minZ = pos.getZ();
-            if (pos.getX() + 1 > maxX) maxX = pos.getX() + 1;
-            if (pos.getY() + 1 > maxY) maxY = pos.getY() + 1;
-            if (pos.getZ() + 1 > maxZ) maxZ = pos.getZ() + 1;
+            double lx = pos.getX() + 0.5D - com.x;
+            double ly = pos.getY() + 0.5D - com.y;
+            double lz = pos.getZ() + 0.5D - com.z;
+            Vec3 center = origin.add(com).add(axisX.scale(lx)).add(axisY.scale(ly)).add(axisZ.scale(lz));
+            minX = Math.min(minX, center.x - ex);
+            minY = Math.min(minY, center.y - ey);
+            minZ = Math.min(minZ, center.z - ez);
+            maxX = Math.max(maxX, center.x + ex);
+            maxY = Math.max(maxY, center.y + ey);
+            maxZ = Math.max(maxZ, center.z + ez);
         }
 
-        Vec3 p = this.position();
-        this.setBoundingBox(new AABB(
-                p.x + minX, p.y + minY, p.z + minZ,
-                p.x + maxX, p.y + maxY, p.z + maxZ
-        ));
+        this.setBoundingBox(new AABB(minX, minY, minZ, maxX, maxY, maxZ));
     }
 
     @Override
@@ -220,26 +233,27 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             return;
         }
 
-        AABB shipBox = this.getBoundingBox().inflate(0.5D);
+        AABB shipBox = this.getBoundingBox().inflate(0.8D);
         List<Entity> entities = this.level().getEntities(this, shipBox, e -> e.isAlive() && !e.isSpectator() && !(e instanceof ShipEntity));
+        if (entities.isEmpty()) {
+            return;
+        }
+
+        ShipCollisionShape shape = buildCollisionShape();
         for (Entity entity : entities) {
-            collideEntityWithShipBlocks(entity);
+            collideEntityWithShipBlocks(entity, shape);
         }
     }
 
-    private void collideEntityWithShipBlocks(Entity entity) {
+    private void collideEntityWithShipBlocks(Entity entity, ShipCollisionShape shape) {
         AABB entityBox = entity.getBoundingBox();
-        Vec3 origin = this.position();
         List<BlockPos> hull = this.structure.getHullBlocks();
 
         // Multiple passes help with corners/edges.
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 3; pass++) {
             boolean moved = false;
             for (BlockPos rel : hull) {
-                AABB blockBox = new AABB(
-                        origin.x + rel.getX(), origin.y + rel.getY(), origin.z + rel.getZ(),
-                        origin.x + rel.getX() + 1.0D, origin.y + rel.getY() + 1.0D, origin.z + rel.getZ() + 1.0D
-                );
+                AABB blockBox = shape.worldAabb(rel);
 
                 if (!blockBox.intersects(entityBox)) {
                     continue;
@@ -259,7 +273,6 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
                 if (minY <= minX && minY <= minZ) {
                     if (overlapY1 < overlapY2) {
                         entity.setPos(entity.getX(), entity.getY() + overlapY1, entity.getZ());
-                        entity.setOnGround(true);
                         entity.setOnGround(true);
                         entity.fallDistance = 0.0F;
                         Vec3 dv = entity.getDeltaMovement();
@@ -297,6 +310,65 @@ public class ShipEntity extends Entity implements IEntityAdditionalSpawnData {
             if (!moved) {
                 break;
             }
+        }
+    }
+
+    private ShipCollisionShape buildCollisionShape() {
+        Vec3 origin = this.position();
+        Vec3 com = this.structure.getCenterOfMass();
+        float pitch = this.getShipRotPitch();
+        float yaw = this.getShipRotYaw();
+        float roll = this.getShipRotRoll();
+        Vec3 axisX = rotateLocalStatic(new Vec3(1.0D, 0.0D, 0.0D), pitch, yaw, roll);
+        Vec3 axisY = rotateLocalStatic(new Vec3(0.0D, 1.0D, 0.0D), pitch, yaw, roll);
+        Vec3 axisZ = rotateLocalStatic(new Vec3(0.0D, 0.0D, 1.0D), pitch, yaw, roll);
+        double ex = 0.5D * (Math.abs(axisX.x) + Math.abs(axisY.x) + Math.abs(axisZ.x));
+        double ey = 0.5D * (Math.abs(axisX.y) + Math.abs(axisY.y) + Math.abs(axisZ.y));
+        double ez = 0.5D * (Math.abs(axisX.z) + Math.abs(axisY.z) + Math.abs(axisZ.z));
+        return new ShipCollisionShape(origin, com, axisX, axisY, axisZ, ex, ey, ez);
+    }
+
+    private static Vec3 rotateLocalStatic(Vec3 v, float pitchDeg, float yawDeg, float rollDeg) {
+        double x = v.x;
+        double y = v.y;
+        double z = v.z;
+
+        double yawRad = Math.toRadians(yawDeg);
+        double pitchRad = Math.toRadians(pitchDeg);
+        double rollRad = Math.toRadians(rollDeg);
+
+        // Yaw (Y)
+        double cosY = Math.cos(yawRad);
+        double sinY = Math.sin(yawRad);
+        double x1 = x * cosY + z * sinY;
+        double z1 = -x * sinY + z * cosY;
+        double y1 = y;
+
+        // Pitch (X)
+        double cosP = Math.cos(pitchRad);
+        double sinP = Math.sin(pitchRad);
+        double y2 = y1 * cosP - z1 * sinP;
+        double z2 = y1 * sinP + z1 * cosP;
+        double x2 = x1;
+
+        // Roll (Z)
+        double cosR = Math.cos(rollRad);
+        double sinR = Math.sin(rollRad);
+        double x3 = x2 * cosR - y2 * sinR;
+        double y3 = x2 * sinR + y2 * cosR;
+
+        return new Vec3(x3, y3, z2);
+    }
+
+    private record ShipCollisionShape(Vec3 origin, Vec3 com, Vec3 axisX, Vec3 axisY, Vec3 axisZ,
+                                      double ex, double ey, double ez) {
+        private AABB worldAabb(BlockPos rel) {
+            double lx = rel.getX() + 0.5D - com.x;
+            double ly = rel.getY() + 0.5D - com.y;
+            double lz = rel.getZ() + 0.5D - com.z;
+            Vec3 center = origin.add(com).add(axisX.scale(lx)).add(axisY.scale(ly)).add(axisZ.scale(lz));
+            return new AABB(center.x - ex, center.y - ey, center.z - ez,
+                    center.x + ex, center.y + ey, center.z + ez);
         }
     }
 
